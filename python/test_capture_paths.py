@@ -16,6 +16,9 @@ def test_capture_script_directory(tmp_path, monkeypatch, install, documents):
     exe.parent.mkdir(parents=True)
     exe.touch()
     monkeypatch.setenv('TMNF_WINEPREFIX', str(tmp_path))
+    # Pin the Wine username: game_layout defaults to the current OS user,
+    # which only matches the expected path by coincidence on some hosts.
+    monkeypatch.setenv('TMNF_WINE_USER', 'adityas')
     assert script_directory() == tmp_path / f'drive_c/users/adityas/{documents}/TMInterface/Scripts'
 
 

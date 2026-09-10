@@ -9,9 +9,10 @@ import numpy as np
 import pytest
 
 from tmnf_rl.env import TmnfVectorEnv
+from tmnf_rl.utils import default_physics_library
 
 ROOT = Path(__file__).resolve().parents[1]
-LIBRARY = Path(os.environ.get('TMNF_TEST_LIBRARY', ROOT/'build/libtmnf_physics.so'))
+LIBRARY = Path(os.environ.get('TMNF_TEST_LIBRARY', default_physics_library(ROOT)))
 
 
 def test_impossible_long_race_budget_is_recoverable_in_subprocess():
@@ -57,7 +58,7 @@ def test_overflowing_derived_budget_is_recoverable(field):
 def test_budget_boundary_and_valid_transition_compatibility():
     current = TmnfVectorEnv(3, track='rally-e', thread_count=2, library_path=LIBRARY)
     reference = TmnfVectorEnv(3, track='rally-e', thread_count=1,
-                             library_path=ROOT/'build/libtmnf_physics.so')
+                             library_path=default_physics_library(ROOT))
     try:
         minimum = max(1, math.ceil(current.route_length*current.lap_count/277.77777099609375/.01))
         boundary = TmnfVectorEnv(1, track='rally-e', thread_count=1,

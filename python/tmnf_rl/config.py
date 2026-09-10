@@ -9,6 +9,8 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
 
+from tmnf_rl.utils import LIB_SUFFIX
+
 
 class ConfigError(ValueError):
     pass
@@ -129,10 +131,11 @@ class TrainConfig:
     # Where the training environments run: `cpu` (TmnfVectorEnv, thread_count
     # threads) or `cuda` (TmnfCudaVecEnv on the training GPU: device-resident
     # observations and actions, tmnf_rl.cuda_env; physics_library must be the
-    # CUDA build, build/libtmnf_cuda.so). Evaluation environments are always
+    # CUDA build, build/libtmnf_cuda.so on Linux or build\\libtmnf_cuda.dll
+    # on Windows). Evaluation environments are always
     # CPU environments of the same library. thread_count is the CPU env's.
     env_device: str = "cpu"
-    physics_library: str = "build/libtmnf_physics.so"
+    physics_library: str = f"build/libtmnf_physics{LIB_SUFFIX}"
     runs_root: str = "build/runs"
     run_id: str = ""
     spectate: int = 0

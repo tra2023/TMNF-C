@@ -24,6 +24,16 @@ Select one GPU explicitly and choose a CPU thread count appropriate to the
 machine. To protect cores for other work, set `TMNF_RESERVED_CPUS` to a
 comma-separated list and use `taskset` to exclude those cores.
 
+On Windows (PowerShell), the same run looks like this; `taskset` does not
+exist there, so core reservation is unavailable and the native pool honors
+`TMNF_PIN_CPUS` instead:
+
+```powershell
+$env:CUDA_VISIBLE_DEVICES = "0"; $env:PYTHONPATH = "python"
+build/venv/Scripts/python -m tmnf_rl.train --track a04 --seed 1 `
+  --duration-minutes 10 --thread-count 4 --run-id a04_first
+```
+
 Training writes local runs below `build/runs/`. Evaluate with
 `python -m tmnf_rl.evaluate <run-id-or-policy-path>` using the same environment
 variables. The package also supports resume and reproducibility checks; use

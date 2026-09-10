@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 import torch
 from tmnf_rl.env import TmnfVectorEnv
+from tmnf_rl.utils import default_cuda_library
 from tmnf_rl.cuda_env import TmnfCudaVectorEnv
 
 @pytest.mark.parametrize('mode', ['discrete', 'analog'])
@@ -15,7 +16,7 @@ def test_device_gates(mode):
     try:
         gpu = TmnfCudaVectorEnv(33, action_space=mode, action_repeat=5,
             max_race_ticks=cpu.max_race_ticks, horizon_ticks=cpu.horizon_ticks,
-            gate_observations=True, library_path=root/'build/libtmnf_cuda.so',
+            gate_observations=True, library_path=default_cuda_library(root),
             device=torch.device('cuda:0'))
         cpu.reset(); gpu.reset()
         def compare():
@@ -57,7 +58,7 @@ def test_restore_clears_only_selected_completed_transition(gates):
     try:
         gpu = TmnfCudaVectorEnv(3, action_space='analog', action_repeat=5,
             max_race_ticks=cpu.max_race_ticks, horizon_ticks=800,
-            gate_observations=gates, library_path=root/'build/libtmnf_cuda.so',
+            gate_observations=gates, library_path=default_cuda_library(root),
             device=torch.device('cuda:0'))
         cpu.reset(); gpu.reset()
         snapshot = cpu.capture([0])

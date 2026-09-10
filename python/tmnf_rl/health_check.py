@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 from tmnf_rl.tracks import project_root
-from tmnf_rl.utils import CPU_AFFINITY, read_json
+from tmnf_rl.utils import CPU_AFFINITY, LIB_SUFFIX, read_json, set_cpu_affinity
 
 
 HEALTH_ARGS = [
@@ -51,7 +51,7 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="tmnf_rl.health_check")
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--runs-root", default="build/runs")
-    parser.add_argument("--physics-library", default="build/libtmnf_physics.so")
+    parser.add_argument("--physics-library", default=f"build/libtmnf_physics{LIB_SUFFIX}")
     parser.add_argument(
         "--thread-count", type=int, default=28,
         help="env threads; results do not depend on it (determinism across thread "
@@ -60,7 +60,7 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
 
     root = project_root()
-    os.sched_setaffinity(0, CPU_AFFINITY)
+    set_cpu_affinity(CPU_AFFINITY)
     command = [
         sys.executable,
         "-m",

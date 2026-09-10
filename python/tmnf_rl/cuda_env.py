@@ -41,6 +41,7 @@ from tmnf_rl.env import (
     _StepResult,
 )
 from tmnf_rl.tracks import project_root, track_spec
+from tmnf_rl.utils import ensure_windows_dll_path
 
 
 # Flat-row columns of the 11 race fields (input_steer .. completed_lap_fraction).
@@ -127,7 +128,15 @@ class _DevicePointer:
 def _load_library(path: Path) -> ctypes.CDLL:
     if not path.is_file():
         raise FileNotFoundError(f"TMNF CUDA shared library does not exist: {path}")
-    lib = ctypes.CDLL(str(path))
+    ensure_windows_dll_path(path)
+    try:
+        lib = ctypes.CDLL(str(path))
+    except OSError as error:
+        raise OSError(
+            f"cannot load TMNF CUDA shared library {path}: {error}. "
+            "On Windows, the compiler runtime DLLs must be on PATH "
+            "(e.g. msys64\\mingw64\\bin for a MinGW build)."
+        ) from error
     if not hasattr(lib, "tmnf_cuda_env_create"):
         raise RuntimeError(f"{path} has no CUDA environment binding (tmnf_cuda_env_create)")
     lib.tmnf_cuda_env_create.argtypes = [

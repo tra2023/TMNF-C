@@ -23,6 +23,7 @@ import numpy as np
 from tmnf_rl.env import TERMINATION_NAMES, TmnfVectorEnv
 from tmnf_rl.inputs import InputSchedule, decode_schedule
 from tmnf_rl.tracks import project_root
+from tmnf_rl.utils import default_physics_library
 
 FINISH_REASON = 1
 # race observation columns (env.py: three controls, then the race fields)
@@ -220,7 +221,7 @@ def main() -> None:
     parser.add_argument("--json", type=Path, default=None)
     args = parser.parse_args()
     root = project_root()
-    library = args.physics_library or root / "build" / "libtmnf_physics.so"
+    library = args.physics_library or default_physics_library(root)
     ref = replay(args.reference.stem, decode_schedule(args.reference.read_bytes()), track=args.track, library=library)
     other = replay(args.other.stem, decode_schedule(args.other.read_bytes()), track=args.track, library=library)
     for t in (ref, other):

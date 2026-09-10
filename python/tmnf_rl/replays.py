@@ -10,9 +10,10 @@ from typing import Any
 
 from tmnf_rl.inputs import InputSchedule
 from tmnf_rl.tracks import TrackSpec, project_root
+from tmnf_rl.utils import EXE_SUFFIX
 
 
-EXPORTER_RELATIVE = Path("build") / "export_viewer_scene"
+EXPORTER_RELATIVE = Path("build") / f"export_viewer_scene{EXE_SUFFIX}"
 EXPORT_PADDING_TICKS = 100
 
 

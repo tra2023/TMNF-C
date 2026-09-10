@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from tmnf_rl.tracks import project_root
-from tmnf_rl.utils import sha256_file
+from tmnf_rl.utils import get_cpu_affinity, sha256_file
 
 
 def git_state(root: Path) -> dict[str, Any]:
@@ -67,8 +67,8 @@ def collect(
         "command_line": [sys.executable, *sys.argv],
         "cwd": os.getcwd(),
         "hostname": platform.node(),
-        "cpu_affinity": sorted(os.sched_getaffinity(0)),
-        "loadavg_at_start": list(os.getloadavg()),
+        "cpu_affinity": get_cpu_affinity(),
+        "loadavg_at_start": list(os.getloadavg()) if hasattr(os, "getloadavg") else None,
         "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"),
         "seed": seed,
     }

@@ -20,7 +20,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from tmnf_rl.utils import read_json, require_single_gpu_env, sha256_file, write_json_atomic
+from tmnf_rl.utils import LIB_SUFFIX, read_json, require_single_gpu_env, sha256_file, write_json_atomic
 
 require_single_gpu_env()
 
@@ -108,7 +108,7 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
         raise RuntimeError(
             "physics library differs from the original run "
             f"({original.payload['physics_sha256']} -> {physics_now}); rebuild "
-            "or pin the same libtmnf_physics.so before reproducing"
+            f"or pin the same libtmnf_physics{LIB_SUFFIX} before reproducing"
         )
     # Pin the numerics the same way the trainer does, then compare the pinned
     # state and the torch/CUDA/cuDNN/GPU identity with the original's record;

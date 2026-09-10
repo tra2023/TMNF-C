@@ -17,7 +17,6 @@ Contract (shared with the viewer):
 
 from __future__ import annotations
 
-import fcntl
 import os
 import platform
 import secrets
@@ -28,6 +27,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from tmnf_rl.filelock import (
+    lock_exclusive_blocking,
+    lock_exclusive_nonblocking,
+    unlock,
+)
 from tmnf_rl.tracks import project_root
 from tmnf_rl.utils import parse_iso, read_json, utc_now_iso, write_json_atomic
 
@@ -74,8 +78,15 @@ def infer_trainer(command_line: list[str]) -> str:
 
 
 def pid_start_ticks(pid: int) -> int | None:
-    """Field 22 of /proc/<pid>/stat: process start time in clock ticks since
-    boot. With the pid it identifies a process even after pid reuse."""
+    """Start time identifying a process instance across pid reuse.
+
+    Linux: field 22 of /proc/<pid>/stat (clock ticks since boot).
+    Windows: creation time from GetProcessTimes (100 ns units), which serves
+    the same purpose. None when the process cannot be opened (dead) or the
+    platform exposes neither.
+    """
+    if os.name == "nt":
+        return _windows_process_creation_ticks(pid)
     try:
         stat = Path(f"/proc/{pid}/stat").read_text()
     except OSError:
@@ -84,14 +95,76 @@ def pid_start_ticks(pid: int) -> int | None:
     return int(stat[stat.rindex(")") + 2 :].split()[19])
 
 
+def _windows_process_creation_ticks(pid: int) -> int | None:
+    """Creation FILETIME of ``pid`` via ctypes, or None when it is dead.
+
+    A waited-for process keeps an open handle behind, so opening it is not
+    enough: GetExitCodeProcess must still report STILL_ACTIVE, otherwise
+    the pid is a corpse and counts as dead.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [
+        wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.GetProcessTimes.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+    ]
+    kernel32.GetProcessTimes.restype = wintypes.BOOL
+    kernel32.GetExitCodeProcess.argtypes = [
+        wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    handle = kernel32.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return None
+    try:
+        status = wintypes.DWORD()
+        if not kernel32.GetExitCodeProcess(
+            handle, ctypes.byref(status)
+        ) or status.value != 259:
+            return None
+        # All four out-params get real storage: despite the documented
+        # NULL allowance, this Windows faults writing a NULL slot.
+        creation = wintypes.FILETIME()
+        unused = (wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME())
+        if not kernel32.GetProcessTimes(
+            handle,
+            ctypes.byref(creation),
+            ctypes.byref(unused[0]),
+            ctypes.byref(unused[1]),
+            ctypes.byref(unused[2]),
+        ):
+            return None
+        return (creation.dwHighDateTime << 32) | creation.dwLowDateTime
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def _pid_alive(pid: int, start_ticks: int | None) -> bool:
     """Whether the recorded process (pid plus start time) still exists.
 
     A reused pid has a different start time and counts as dead; a pid we may
     not signal (PermissionError) is still checked through /proc, which is
     world-readable; only a run that recorded no start time falls back to the
-    signal check alone.
+    signal check alone. On Windows os.kill(pid, 0) cannot detect death (it
+    succeeds for dead pids), so existence and identity both come from the
+    creation time above.
     """
+    if os.name == "nt":
+        creation = pid_start_ticks(pid)
+        if creation is None:
+            return False
+        if start_ticks is None:
+            return True
+        return creation == start_ticks
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -189,9 +262,7 @@ class RunLock:
 
     def acquire(self) -> "RunLock":
         file = self.path.open("a+")
-        try:
-            fcntl.flock(file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+        if not lock_exclusive_nonblocking(file):
             # The holder writes its identity right after taking the lock and
             # blanks it before releasing; between flock and that write the
             # file is empty (or, in the same window, would name a previous
@@ -221,7 +292,7 @@ class RunLock:
             self._file.seek(0)
             self._file.truncate()
             self._file.flush()
-            fcntl.flock(self._file.fileno(), fcntl.LOCK_UN)
+            unlock(self._file)
             self._file.close()
             self._file = None
 
@@ -359,7 +430,7 @@ class RunRegistry:
     def rebuild_index(self) -> dict[str, Any]:
         """Scan every run.json under the lock and rewrite index.json."""
         with self.lock_path.open("a+") as lock_file:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            lock_exclusive_blocking(lock_file)
             try:
                 now = datetime.now(timezone.utc)
                 entries: list[dict[str, Any]] = []
@@ -407,7 +478,7 @@ class RunRegistry:
                 write_json_atomic(self.index_path, index)
                 return index
             finally:
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+                unlock(lock_file)
 
     def read_index(self) -> dict[str, Any]:
         if not self.index_path.is_file():

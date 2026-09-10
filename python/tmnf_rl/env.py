@@ -13,6 +13,7 @@ from gymnasium.vector import AutoresetMode, VectorEnv
 from gymnasium.vector.utils import batch_space
 
 from tmnf_rl.tracks import project_root, track_spec
+from tmnf_rl.utils import default_physics_library, ensure_windows_dll_path
 
 
 ACTION_COUNT = 12
@@ -119,7 +120,19 @@ class _StepResult(ctypes.Structure):
 def _load_library(path: Path) -> ctypes.CDLL:
     if not path.is_file():
         raise FileNotFoundError(f"TMNF shared library does not exist: {path}")
-    lib = ctypes.CDLL(str(path))
+    ensure_windows_dll_path(path)
+    try:
+        lib = ctypes.CDLL(str(path))
+    except OSError as error:
+        # Windows resolves a DLL's own dependencies (MinGW libwinpthread /
+        # libgcc when built with MinGW) through PATH, unlike the loader
+        # caching them on Linux. Name the missing piece instead of a bare
+        # "[WinError 126]".
+        raise OSError(
+            f"cannot load TMNF shared library {path}: {error}. "
+            "On Windows, the compiler runtime DLLs must be on PATH "
+            "(e.g. msys64\\mingw64\\bin for a MinGW build)."
+        ) from error
     lib.tmnf_env_create.argtypes = [
         ctypes.c_char_p,
         ctypes.c_char_p,
@@ -260,7 +273,7 @@ class TmnfVectorEnv(VectorEnv[dict[str, np.ndarray], np.ndarray, np.ndarray]):
         shared_library = (
             Path(library_path).resolve()
             if library_path is not None
-            else root_path / "build" / "libtmnf_physics.so"
+            else default_physics_library(root_path)
         )
         spec = track_spec(track, root_path)
         track_name = spec.name

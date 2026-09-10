@@ -24,7 +24,6 @@ os.environ["CUDA_VISIBLE_DEVICES"] = "0"
 # Earlier evaluation tests create a CUDA context. The in-process encoder and
 # gradient checks must establish the trainer's cuBLAS workspace before that.
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
-os.sched_setaffinity(0, {*range(0, 14), *range(16, 30)})
 
 import numpy as np
 import pytest
@@ -42,7 +41,13 @@ from tmnf_rl.protocol import summarize as protocol_summarize
 from tmnf_rl.registry import RunRegistry, infer_trainer, new_run_payload, validate_run_payload
 from tmnf_rl.reproduce import compare_rows, read_rows
 from tmnf_rl.tracks import project_root, track_catalogue
-from tmnf_rl.utils import write_json_atomic
+from tmnf_rl.utils import CPU_AFFINITY, default_cuda_library, set_cpu_affinity, write_json_atomic
+
+
+set_cpu_affinity(CPU_AFFINITY)
+
+# Windows has no SIGKILL; SIGTERM terminates just as unconditionally there.
+_KILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 
 
 ROOT = project_root()
@@ -120,6 +125,18 @@ def test_registry_concurrent_writers_keep_index_valid(tmp_path: Path) -> None:
                     payload = json.loads(path.read_text(encoding="utf-8"))
                     assert isinstance(payload["runs"], list)
                     reads["count"] += 1
+                except PermissionError:
+                    # Windows only: opening a file in the instant another
+                    # process replaces it fails transiently (POSIX renames
+                    # over open files). Retry once; corrupt content still
+                    # fails below as invalid JSON.
+                    try:
+                        time.sleep(0.01)
+                        payload = json.loads(path.read_text(encoding="utf-8"))
+                        assert isinstance(payload["runs"], list)
+                        reads["count"] += 1
+                    except Exception as error:  # noqa: BLE001
+                        reads["errors"].append(repr(error))
                 except Exception as error:  # noqa: BLE001
                     reads["errors"].append(repr(error))
             time.sleep(0.002)
@@ -167,7 +184,7 @@ def test_registry_reaps_killed_run_and_keeps_live_run(tmp_path: Path, monkeypatc
         cwd=ROOT, env=ENV, stdout=subprocess.PIPE, text=True,
     )
     assert victim.stdout is not None and victim.stdout.readline().strip() == "ready"
-    victim.send_signal(signal.SIGKILL)
+    victim.send_signal(_KILL)
     victim.wait()
     live = registry.create_run(make_payload(registry, "live"))
     del live
@@ -1499,7 +1516,7 @@ def test_run_lock_names_holder_and_dies_with_it(tmp_path: Path) -> None:
     assert holder.stdout is not None and holder.stdout.readline().strip() == "locked"
     with pytest.raises(registry_module.RunLockError, match=f"pid {holder.pid} "):
         registry.lock_run("held")
-    holder.send_signal(signal.SIGKILL)
+    holder.send_signal(_KILL)
     holder.wait()
     lock = registry.lock_run("held")
     assert f"pid {os.getpid()} " in (registry.root / "held" / "run.lock").read_text()
@@ -1613,7 +1630,7 @@ def test_failed_setup_abandons_the_claimed_run_directory(tmp_path: Path) -> None
     assert json.loads((runs_root / "retry" / "run.json").read_text())["status"] == "finished"
 
 
-CUDA_LIBRARY = ROOT / "build" / "libtmnf_cuda.so"
+CUDA_LIBRARY = default_cuda_library(ROOT)
 
 
 def _cuda_env_or_skip(num_envs: int, **kwargs):

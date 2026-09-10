@@ -29,7 +29,7 @@ statistics and the reproduction steps are in that README.
 
 ## Build and setup
 
-The CPU build needs Linux, a C11 compiler, CMake and Python 3:
+The CPU build needs a C11 compiler, CMake and Python 3. On Linux:
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DTMNF_CUDA=OFF
@@ -37,8 +37,28 @@ cmake --build build -j4
 ctest --test-dir build --output-on-failure
 ```
 
+On Windows, build with MinGW-w64 (tested with MSYS2 GCC 15; MSVC is not
+supported yet) and run the same steps, e.g. from PowerShell with
+`C:\msys64\mingw64\bin` on `PATH`:
+
+```powershell
+pip install cmake
+cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release -DTMNF_CUDA=OFF
+cmake --build build -j4
+ctest --test-dir build --output-on-failure
+```
+
 This builds the libraries, replay harness and viewer exporter, and runs the
-synthetic tests. No game installation is needed for this step.
+synthetic tests. No game installation is needed for this step. The Python
+bindings load `build/libtmnf_physics.dll` on Windows and
+`build/libtmnf_physics.so` on Linux automatically (or pass an explicit
+`library_path`); with a MinGW build, `gcc` on `PATH` lets Python resolve
+the compiler runtime DLLs, otherwise add `mingw64\bin` to `PATH`.
+
+For training, install the Python requirements into a venv
+(`pip install -r requirements.txt`; training itself needs an NVIDIA GPU
+and CUDA torch, which pip also provides on Windows) and follow the
+[training guide](docs/TRAINING.md).
 
 To run a racing environment, follow [local asset setup](docs/LOCAL_ASSETS.md).
 It uses your installed game packs and a Wine/TMInterface setup to generate
@@ -72,8 +92,17 @@ test coverage and result qualifications.
 
 The project focuses on campaign racing. Route guidance and learning budgets
 still need work across tracks. Force models 4 and 5 remain unvalidated. Glitch comparisons currently cover
-two TAS runs; see [validation details](docs/VALIDATION.md#glitch-replays). The supported setup is a Linux source checkout; generating
-complete RL fixtures currently requires a running game through Wine/TMInterface.
+two TAS runs; see [validation details](docs/VALIDATION.md#glitch-replays).
+
+On Windows, the CPU library, all CTest suites and the Python bindings
+(environment, registry locking, run reaping, encoder and artifact tests)
+are verified with MinGW-w64; the ctypes observation layout matches the DLL
+bit-for-bit. Still Linux-only: the CUDA backend build, the 32-bit
+`TmForever.exe` mapping harness (`tests/crt_math_test.c`), and end-to-end
+training runs (they need one NVIDIA GPU; the trainer is CUDA-only on every
+platform). Generating complete RL fixtures currently requires a running game
+through Wine/TMInterface as described in [local asset setup](docs/LOCAL_ASSETS.md);
+capturing from a native Windows game client is untested.
 
 ## License
 
