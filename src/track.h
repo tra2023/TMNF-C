@@ -2,7 +2,7 @@
  *
  * The oracle dumps TMNF's already-flattened static collision octree. Loading
  * this file avoids reimplementing the GBX asset pipeline and leaves the native
- * hot path with direct, read-only pointers into an mmap.
+ * hot path with direct, read-only pointers into the private snapshot mapping.
  */
 #ifndef TMNF_TRACK_H
 #define TMNF_TRACK_H
@@ -64,8 +64,9 @@ typedef struct {
 } TmnfTrackHeader;
 
 /* On disk, *_rel fields are offsets from the file base. The loader replaces
- * them with native pointers in its private writable mapping, then mprotects
- * the complete mapping read-only. These layouts deliberately match the native
+ * them with native pointers in its private writable mapping (mmap on POSIX,
+ * VirtualAlloc on Windows; see tmnf_mapfile.h), then hardens the complete
+ * mapping read-only. These layouts deliberately match the native
  * collision structs after fixup. */
 typedef struct {
 	uint32_t skip_count;

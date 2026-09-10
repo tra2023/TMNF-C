@@ -14,12 +14,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 
 #include "route.h"
 #include "track.h"
 #include "vec_env.h"
 #include "world.h"
+
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#endif
 
 enum { COUNT = 64 };
 
@@ -52,6 +57,32 @@ static uint8_t random_action(void)
 	uint32_t roll = rng_next() % 100;
 	uint32_t longitudinal = roll < 65 ? 1 : roll < 80 ? 0 : roll < 90 ? 2 : 3;
 	return (uint8_t)(longitudinal * 3 + rng_next() % 3);
+}
+
+/* Hardens the cold half read-only: mprotect on POSIX, VirtualProtect on
+ * Windows (which tolerates the unaligned base by rounding to the page). */
+static void protect_readonly(void *address, size_t size)
+{
+#if defined(_WIN32)
+	DWORD previous;
+	if (!VirtualProtect(address, size, PAGE_READONLY, &previous))
+		fail("VirtualProtect");
+#else
+	if (mprotect(address, size, PROT_READ) != 0)
+		fail("mprotect");
+#endif
+}
+
+static void protect_writable(void *address, size_t size)
+{
+#if defined(_WIN32)
+	DWORD previous;
+	if (!VirtualProtect(address, size, PAGE_READWRITE, &previous))
+		fail("VirtualProtect");
+#else
+	if (mprotect(address, size, PROT_READ | PROT_WRITE) != 0)
+		fail("mprotect");
+#endif
 }
 
 static int hex_nibble(char c)
@@ -101,8 +132,7 @@ int main(int argc, char **argv)
 	/* Everything above may write the cold half; nothing below may. */
 	size_t cold_bytes = (World_ColdSize() + 4095) & ~(size_t)4095;
 	for (uint32_t i = 0; i < COUNT; ++i) {
-		if (mprotect((void *)World_GetCold(owners[i]), cold_bytes, PROT_READ) != 0)
-			fail("mprotect");
+		protect_readonly((void *)World_GetCold(owners[i]), cold_bytes);
 	}
 
 	TmnfObservation *observations = allocate(COUNT, sizeof(*observations));
@@ -137,9 +167,7 @@ int main(int argc, char **argv)
 		"bytes never written\n", ticks, COUNT, World_ColdSize());
 	TmnfVecEnv_Destroy(&env);
 	for (uint32_t i = 0; i < COUNT; ++i) {
-		if (mprotect((void *)World_GetCold(owners[i]), cold_bytes,
-			PROT_READ | PROT_WRITE) != 0)
-			fail("mprotect for teardown");
+		protect_writable((void *)World_GetCold(owners[i]), cold_bytes);
 		World_Destroy(owners[i]);
 	}
 	free(owners);

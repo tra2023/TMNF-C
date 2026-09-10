@@ -1,13 +1,11 @@
 #include "route.h"
 
-#include <fcntl.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
+
+#include "tmnf_mapfile.h"
 
 static const uint8_t TMNF_21126_EXE_SHA256[32] = {
 	0x38, 0x47, 0xcf, 0x9f, 0x20, 0xbf, 0xc6, 0x39,
@@ -429,21 +427,21 @@ static void initialize_projection_bvh(TmnfRoute *route) {
 
 TmnfRoute *TmnfRoute_Load(
 	const char *path, const uint8_t expected_track_sha256[32]) {
-	int fd = open(path, O_RDONLY);
-	if (fd < 0) {
-		fail("cannot open snapshot");
-	}
-	struct stat st;
-	if (fstat(fd, &st) != 0 ||
-		st.st_size < (off_t)sizeof(TmnfRouteHeader)) {
+	uint8_t *base = NULL;
+	size_t size = 0;
+	switch (tmnf_mapfile_load(
+		path, sizeof(TmnfRouteHeader), &base, &size)) {
+	case TMNF_MAPFILE_OK:
+		break;
+	case TMNF_MAPFILE_SIZE_INVALID:
 		fail("invalid snapshot size");
-	}
-	size_t size = (size_t)st.st_size;
-	uint8_t *base = (uint8_t *)mmap(
-		NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
-	close(fd);
-	if (base == MAP_FAILED) {
+		break;
+	case TMNF_MAPFILE_MAP_FAILED:
 		fail("mmap failed");
+		break;
+	case TMNF_MAPFILE_OPEN_FAILED:
+	default:
+		fail("cannot open snapshot");
 	}
 
 	TmnfRouteHeader *header = (TmnfRouteHeader *)base;
@@ -493,7 +491,7 @@ TmnfRoute *TmnfRoute_Load(
 	route->centerline =
 		(const TmnfRouteReferencePoint *)(uintptr_t)route->metadata->reference_rel;
 	initialize_projection_bvh(route);
-	if (mprotect(base, size, PROT_READ) != 0) {
+	if (tmnf_mapfile_protect_readonly(base, size) != 0) {
 		fail("mprotect failed");
 	}
 	return route;
@@ -501,7 +499,7 @@ TmnfRoute *TmnfRoute_Load(
 
 void TmnfRoute_Unload(TmnfRoute *route) {
 	free(route->projection_bvh);
-	if (munmap(route->mapping, route->mapping_size) != 0) {
+	if (tmnf_mapfile_unload(route->mapping, route->mapping_size) != 0) {
 		fail("munmap failed");
 	}
 	free(route);

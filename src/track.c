@@ -1,13 +1,11 @@
 #include "track.h"
 
 #include <math.h>
-#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
+
+#include "tmnf_mapfile.h"
 
 static const uint8_t TMNF_21126_EXE_SHA256[32] = {
 	0x38, 0x47, 0xcf, 0x9f, 0x20, 0xbf, 0xc6, 0x39,
@@ -21,7 +19,7 @@ static void fail(const char *message) {
 	abort();
 }
 
-/* Compact SHA-256, used to authenticate the immutable mmap payload before
+/* Compact SHA-256, used to authenticate the immutable snapshot payload before
  * relative pointers are fixed up in the private mapping. */
 typedef struct {
 	uint32_t state[8];
@@ -1144,21 +1142,21 @@ static void build_static_response_bodies(TmnfTrack *track) {
 
 TmnfTrack *TmnfTrack_Load(
 	const char *path, const uint8_t expected_track_sha256[32]) {
-	int fd = open(path, O_RDONLY);
-	if (fd < 0) {
-		fail("cannot open snapshot");
-	}
-	struct stat st;
-	if (fstat(fd, &st) != 0 ||
-		st.st_size < (off_t)sizeof(TmnfTrackHeader)) {
+	uint8_t *base = NULL;
+	size_t size = 0;
+	switch (tmnf_mapfile_load(
+		path, sizeof(TmnfTrackHeader), &base, &size)) {
+	case TMNF_MAPFILE_OK:
+		break;
+	case TMNF_MAPFILE_SIZE_INVALID:
 		fail("invalid snapshot size");
-	}
-	size_t size = (size_t)st.st_size;
-	uint8_t *base = mmap(
-		NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
-	close(fd);
-	if (base == MAP_FAILED) {
+		break;
+	case TMNF_MAPFILE_MAP_FAILED:
 		fail("mmap failed");
+		break;
+	case TMNF_MAPFILE_OPEN_FAILED:
+	default:
+		fail("cannot open snapshot");
 	}
 
 	TmnfTrackHeader *header = (TmnfTrackHeader *)base;
@@ -1231,7 +1229,7 @@ TmnfTrack *TmnfTrack_Load(
 	build_static_grid(track);
 	build_static_response_bodies(track);
 
-	if (mprotect(base, size, PROT_READ) != 0) {
+	if (tmnf_mapfile_protect_readonly(base, size) != 0) {
 		fail("mprotect failed");
 	}
 	return track;
@@ -1247,7 +1245,7 @@ void TmnfTrack_BindStaticGroup(
 }
 
 void TmnfTrack_Unload(TmnfTrack *track) {
-	if (munmap(track->mapping, track->mapping_size) != 0) {
+	if (tmnf_mapfile_unload(track->mapping, track->mapping_size) != 0) {
 		fail("munmap failed");
 	}
 	free_static_grid(track);

@@ -11,16 +11,36 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 # turns some 3-vector stores into 8/16-byte stores next to scalar loads (and
 # the reverse), which stalls store forwarding in the hot vehicle force paths;
 # the vector code that pays off is written with intrinsics in gm.h.
-add_compile_options(
-	-Wall -Wextra -ffp-contract=off -fno-fast-math -fno-math-errno
-	-fno-tree-slp-vectorize)
+# libm and pthreads exist only on POSIX. MinGW reports GNU and keeps the
+# GCC warning/FP flags below; MSVC uses /fp:precise (no FP contraction,
+# the default) instead. bench_tick's --wrap interposition is ELF-only.
+if(UNIX)
+	set(TMNF_MATH_LIB m)
+	set(TMNF_THREAD_LIB pthread)
+else()
+	set(TMNF_MATH_LIB "")
+	set(TMNF_THREAD_LIB "")
+endif()
+
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+	add_compile_options(
+		-Wall -Wextra -ffp-contract=off -fno-fast-math -fno-math-errno
+		-fno-tree-slp-vectorize)
+elseif(MSVC)
+	add_compile_options(/W3 /fp:precise)
+	add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
+endif()
 
 # Tunes for the build host (AVX encodings, scheduling); no FMA because of
 # -ffp-contract=off, so results are unchanged. Off by default to keep the
 # release binaries portable.
 option(TMNF_MARCH_NATIVE "Compile with -march=native" OFF)
 if(TMNF_MARCH_NATIVE)
-	add_compile_options(-march=native)
+	if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+		add_compile_options(-march=native)
+	else()
+		message(WARNING "TMNF_MARCH_NATIVE is only supported with GCC/Clang")
+	endif()
 endif()
 
 file(GLOB PHYSICS_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/*.c")
@@ -35,7 +55,7 @@ set_target_properties(tmnf_physics_shared PROPERTIES OUTPUT_NAME tmnf_physics)
 target_include_directories(
 	tmnf_physics_shared
 	PUBLIC "${CMAKE_SOURCE_DIR}/src" "${CMAKE_SOURCE_DIR}/python")
-target_link_libraries(tmnf_physics_shared PRIVATE m pthread)
+target_link_libraries(tmnf_physics_shared PRIVATE ${TMNF_MATH_LIB} ${TMNF_THREAD_LIB})
 
 # Python/RL uses the shared library. In release builds, let the compiler
 # inline across its translation units instead of routing internal physics
@@ -61,12 +81,13 @@ endif()
 # Loads saved libraries for interleaved, engine-only comparisons.
 add_executable(bench_physics EXCLUDE_FROM_ALL "${CMAKE_SOURCE_DIR}/tools/bench_physics.c")
 target_include_directories(bench_physics PRIVATE "${CMAKE_SOURCE_DIR}/src")
-target_link_libraries(bench_physics PRIVATE ${CMAKE_DL_LIBS} m)
+target_link_libraries(bench_physics PRIVATE ${CMAKE_DL_LIBS} ${TMNF_MATH_LIB})
 
-# The cost profiler interposes on hot functions with --wrap.
+# The cost profiler interposes on hot functions with --wrap (ELF only).
 add_executable(bench_tick EXCLUDE_FROM_ALL "${CMAKE_SOURCE_DIR}/tools/bench_tick.c")
-target_link_libraries(bench_tick tmnf_physics m pthread)
+target_link_libraries(bench_tick tmnf_physics ${TMNF_MATH_LIB} ${TMNF_THREAD_LIB})
 target_compile_options(bench_tick PRIVATE -O3 -DNDEBUG)
+if(UNIX AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 foreach(wrapped
 	CHmsZoneDynamic_PhysicsStep2
 	CHmsCollisionManager_SZone_PrepareCollisions
@@ -75,11 +96,12 @@ foreach(wrapped
 	TmnfRace_Step)
 	target_link_options(bench_tick PRIVATE "-Wl,--wrap=${wrapped}")
 endforeach()
+endif()
 
 add_executable(
 	export_viewer_scene
 	"${CMAKE_SOURCE_DIR}/tools/export_viewer_scene.c")
-target_link_libraries(export_viewer_scene tmnf_physics m)
+target_link_libraries(export_viewer_scene tmnf_physics ${TMNF_MATH_LIB})
 
 # CUDA backend. The physics .c files are compiled a second time
 # as CUDA C++ through the stubs in src/cuda/dev/, so the GPU runs the same
@@ -112,10 +134,18 @@ if(TMNF_CUDA)
 		$<$<COMPILE_LANGUAGE:CUDA>:-prec-div=true>
 		$<$<COMPILE_LANGUAGE:CUDA>:-prec-sqrt=true>
 		$<$<COMPILE_LANGUAGE:CUDA>:-ftz=false>
-		$<$<COMPILE_LANGUAGE:CUDA>:-lineinfo>
-		$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-ffp-contract=off>
-		$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fno-fast-math>
-		$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-Wall>)
+		$<$<COMPILE_LANGUAGE:CUDA>:-lineinfo>)
+	# Host-compiler FP policy for nvcc's host pass: GCC flags on POSIX,
+	# /fp:precise for cl on Windows.
+	if(WIN32)
+		list(APPEND TMNF_CUDA_EXACT_FLAGS
+			$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/fp:precise>)
+	else()
+		list(APPEND TMNF_CUDA_EXACT_FLAGS
+			$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-ffp-contract=off>
+			$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fno-fast-math>
+			$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-Wall>)
+	endif()
 	target_compile_options(tmnf_cuda PRIVATE ${TMNF_CUDA_EXACT_FLAGS})
 	# Device link-time optimization: the physics is split across one stub
 	# per .c file, and without it every GmVec3 helper is an ABI call.
@@ -150,13 +180,19 @@ if(TMNF_CUDA)
 	target_include_directories(cuda_libm_hardcases PRIVATE
 		"${CMAKE_SOURCE_DIR}/src")
 	target_compile_options(cuda_libm_hardcases PRIVATE
-		${TMNF_CUDA_EXACT_FLAGS}
-		$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fopenmp>)
-	target_link_libraries(cuda_libm_hardcases PRIVATE gomp)
+		${TMNF_CUDA_EXACT_FLAGS})
+	if(WIN32)
+		target_compile_options(cuda_libm_hardcases PRIVATE
+			$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/openmp>)
+	else()
+		target_compile_options(cuda_libm_hardcases PRIVATE
+			$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fopenmp>)
+		target_link_libraries(cuda_libm_hardcases PRIVATE gomp)
+	endif()
 
 	add_executable(bench_cuda EXCLUDE_FROM_ALL
 		"${CMAKE_SOURCE_DIR}/tools/bench_cuda.cu")
-	target_link_libraries(bench_cuda PRIVATE tmnf_cuda m)
+	target_link_libraries(bench_cuda PRIVATE tmnf_cuda ${TMNF_MATH_LIB})
 
 	# Python binding of the CUDA env (tmnf_rl.cuda_env): the CPU FFI plus
 	# tmnf_cuda_env_ffi.c over the device-resident step, in one shared object
@@ -182,7 +218,7 @@ if(TMNF_CUDA)
 		tmnf_cuda_shared
 		PUBLIC "${CMAKE_SOURCE_DIR}/src" "${CMAKE_SOURCE_DIR}/src/cuda"
 		"${CMAKE_SOURCE_DIR}/python")
-	target_link_libraries(tmnf_cuda_shared PRIVATE tmnf_cuda m pthread)
+	target_link_libraries(tmnf_cuda_shared PRIVATE tmnf_cuda ${TMNF_MATH_LIB} ${TMNF_THREAD_LIB})
 endif()
 
 # No game data or executable is required for the default source build.

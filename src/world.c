@@ -12,6 +12,25 @@
 #include "surface_material.h"
 #include "vehicle_water_tuning.h"
 
+/* aligned_alloc is not declared by MinGW-w64's C library headers; use the
+ * native _aligned_malloc/_aligned_free there (they must pair with each
+ * other, hence tmnf_aligned_free below). Plain static functions stay
+ * host-only when this file is compiled for CUDA through src/cuda/dev. */
+#if defined(_WIN32)
+#include <malloc.h>
+static void *tmnf_aligned_alloc(size_t alignment, size_t size)
+{
+	return _aligned_malloc(size, alignment);
+}
+static void tmnf_aligned_free(void *pointer) { _aligned_free(pointer); }
+#else
+static void *tmnf_aligned_alloc(size_t alignment, size_t size)
+{
+	return aligned_alloc(alignment, size);
+}
+static void tmnf_aligned_free(void *pointer) { free(pointer); }
+#endif
+
 enum {
 	CAR_SIZE = 0x878,
 	VEHICLE_STRUCT_SIZE = 0x50,
@@ -1948,13 +1967,13 @@ TmnfWorld *World_Create(
 		world_fail("local game mask missing; see docs/LOCAL_ASSETS.md and rebuild with TMNF_GAME_MASK");
 	if (track == NULL || vehicle_snapshot_path == NULL)
 		world_fail("track handle or vehicle snapshot path is null");
-	TmnfWorld *world = (TmnfWorld *)aligned_alloc(
+	TmnfWorld *world = (TmnfWorld *)tmnf_aligned_alloc(
 		TMNF_WORLD_ALIGNMENT, World_Size());
 	if (world == NULL)
 		world_fail("out of memory");
 	memset(world, 0, World_Size());
 	/* Page-aligned so that a test can map it read-only. */
-	world->cold = (struct TmnfWorldCold *)aligned_alloc(
+	world->cold = (struct TmnfWorldCold *)tmnf_aligned_alloc(
 		4096, (World_ColdSize() + 4095) & ~(size_t)4095);
 	if (world->cold == NULL)
 		world_fail("out of memory");
@@ -2058,8 +2077,8 @@ void World_Destroy(TmnfWorld *world)
 	free(world->wheels[0].history);
 	free(world->cold->curve_bounds);
 	free(world->cold->vehicle_blob);
-	free(world->cold);
-	free(world);
+	tmnf_aligned_free(world->cold);
+	tmnf_aligned_free(world);
 }
 
 TMNF_HD TmnfPhysicsWorld *World_GetPhysicsWorld(TmnfWorld *world)

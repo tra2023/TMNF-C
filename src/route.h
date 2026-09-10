@@ -2,7 +2,8 @@
  *
  * The oracle dumps the live race's spawn state, ordered trigger volumes, lap
  * metadata, and a dense road-center reference polyline. Relative file offsets
- * are fixed to direct pointers in a private mmap and then made read-only.
+ * are fixed to direct pointers in a private snapshot mapping (mmap on POSIX,
+ * VirtualAlloc on Windows; see tmnf_mapfile.h) and then made read-only.
  */
 #ifndef TMNF_ROUTE_H
 #define TMNF_ROUTE_H
