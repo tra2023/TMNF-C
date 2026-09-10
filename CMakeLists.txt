@@ -82,6 +82,9 @@ endif()
 add_executable(bench_physics EXCLUDE_FROM_ALL "${CMAKE_SOURCE_DIR}/tools/bench_physics.c")
 target_include_directories(bench_physics PRIVATE "${CMAKE_SOURCE_DIR}/src")
 target_link_libraries(bench_physics PRIVATE ${CMAKE_DL_LIBS} ${TMNF_MATH_LIB})
+if(WIN32)
+	target_link_libraries(bench_physics PRIVATE psapi)
+endif()
 
 # The cost profiler interposes on hot functions with --wrap (ELF only).
 add_executable(bench_tick EXCLUDE_FROM_ALL "${CMAKE_SOURCE_DIR}/tools/bench_tick.c")

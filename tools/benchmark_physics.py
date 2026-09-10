@@ -31,9 +31,10 @@ def sha(path: Path) -> str:
 
 def main() -> None:
     root = project_root()
+    exe_suffix = ".exe" if os.name == "nt" else ""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--libraries", type=Path, nargs="+", required=True)
-    parser.add_argument("--binary", type=Path, default=root / "build/bench_physics")
+    parser.add_argument("--binary", type=Path, default=root / f"build/bench_physics{exe_suffix}")
     parser.add_argument("--tracks", nargs="+", default=DEFAULT_TRACKS)
     parser.add_argument("--worlds", type=int, default=128)
     parser.add_argument("--trials", type=int, default=5)
@@ -43,7 +44,8 @@ def main() -> None:
         parser.error("worlds and trials must be positive")
     libraries = [p.resolve() for p in args.libraries]
     report = dict(format="tmnf-physics-benchmark-v1", platform=platform.platform(),
-                  cpu_affinity=sorted(os.sched_getaffinity(0)), worlds=args.worlds,
+                  cpu_affinity=(sorted(os.sched_getaffinity(0))
+                                if hasattr(os, "sched_getaffinity") else []), worlds=args.worlds,
                   trials=args.trials, binary_sha256=sha(args.binary),
                   libraries={str(p): sha(p) for p in libraries}, cases=[], rows=[])
     args.output.parent.mkdir(parents=True, exist_ok=True)

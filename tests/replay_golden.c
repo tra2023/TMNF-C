@@ -3,7 +3,11 @@
  * outputs. Reports the first divergent byte per function.
  *
  * Add a handler for each ported function in the registry below, keyed by VA. */
+#if defined(_WIN32)
+#include "tmnf_test_dir.h"
+#else
 #include <dirent.h>
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

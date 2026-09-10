@@ -1,4 +1,8 @@
+#if defined(_WIN32)
+#include "tmnf_test_dir.h"
+#else
 #include <dirent.h>
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

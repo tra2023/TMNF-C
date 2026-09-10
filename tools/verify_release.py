@@ -18,6 +18,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+EXE_SUFFIX = ".exe" if os.name == "nt" else ""
+LIB_SUFFIX = ".dll" if os.name == "nt" else ".so"
 
 
 def main() -> int:
@@ -32,7 +34,7 @@ def main() -> int:
     args.output = args.output.resolve()
     args.output.mkdir(parents=True, exist_ok=True)
     report = dict(format="tmnf-release-verification-v1", passed=False,
-                  physics_sha256=hashlib.sha256((args.build / "libtmnf_physics.so").read_bytes()).hexdigest(),
+                  physics_sha256=hashlib.sha256((args.build / f"libtmnf_physics{LIB_SUFFIX}").read_bytes()).hexdigest(),
                   manifest_sha256=hashlib.sha256(args.manifest.read_bytes()).hexdigest(),
                   replays=[], policies=[], policy_evaluation_skipped=args.replays_only)
 
@@ -56,15 +58,15 @@ def main() -> int:
             track, vehicle, route, inputs, capture = [str(ROOT / lap[k]) for k in
                                                     ("track", "vehicle", "route", "inputs", "capture")]
             name = lap["id"]
-            output = run(name + "_ticks", [str(args.build / "tests/replay_tick"),
+            output = run(name + "_ticks", [str(args.build / f"tests/replay_tick{EXE_SUFFIX}"),
                          "--route", route, track, vehicle, capture, "input_file", inputs,
                          lap["challenge_sha256"]])
             matched = re.search(r"full tick: (\d+)/(\d+) ticks byte-exact", output)
             if not matched or int(matched[1]) != lap["capture_ticks"] or int(matched[2]) != lap["capture_ticks"]:
                 raise RuntimeError(f"{name}: incomplete game replay")
-            run(name + "_finish", [str(args.build / "tests/wr_passthrough"), track,
+            run(name + "_finish", [str(args.build / f"tests/wr_passthrough{EXE_SUFFIX}"), track,
                 vehicle, route, inputs, lap["challenge_sha256"], "--expect-finish-ms", str(lap["lap_ms"])])
-            run(name + "_env", [str(args.build / "tests/vec_env_matches_replay"), track,
+            run(name + "_env", [str(args.build / f"tests/vec_env_matches_replay{EXE_SUFFIX}"), track,
                 vehicle, route, inputs, lap["challenge_sha256"], str(lap["lap_ms"])])
             report["replays"].append(dict(id=name, lap_ms=lap["lap_ms"], ticks=int(matched[1]), passed=True))
             print(f"{name}: game capture, finish and env continuation verified", flush=True)
@@ -73,7 +75,7 @@ def main() -> int:
                 identifier = policy.get("id", policy["track_id"])
                 output = args.output / f"{identifier}_evaluation.json"
                 run(identifier + "_policy", [sys.executable, "-m", "tmnf_rl.evaluate",
-                    str(ROOT / policy["path"]), "--physics-library", str(args.build / "libtmnf_physics.so"),
+                    str(ROOT / policy["path"]), "--physics-library", str(args.build / f"libtmnf_physics{LIB_SUFFIX}"),
                     "--envs", str(policy.get("evaluation_envs", 32)), "--episodes", "256", "--sample-seed", "0",
                     "--export-scene", str(args.output / f"{identifier}.json"), "--output", str(output)])
                 evaluated = json.loads(output.read_text())

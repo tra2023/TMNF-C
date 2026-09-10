@@ -3,19 +3,27 @@
  * cc -O3 -std=gnu11 -Isrc tools/bench_physics.c -ldl -lm -o build/bench_physics
  * bench_physics LIBRARY TRACK VEHICLE INPUTS WORLDS REPETITIONS [TICKS]
  *
+ * Windows (MinGW): cc -O3 -Isrc tools/bench_physics.c -lpsapi -o build/bench_physics
+ *
  * Only input application, the game timer and PhysicsStep2 are timed. No
  * observation construction, rewards, race rules, Python or learner runs.
  * Fresh worlds are created outside every timed repetition. Input schedules
  * with respawns are rejected because respawns need the race layer.
  */
 #define _GNU_SOURCE
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <psapi.h>
+#else
 #include <dlfcn.h>
+#include <sys/resource.h>
+#endif
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/resource.h>
 #include <time.h>
 
 #include "world.h"
@@ -28,9 +36,19 @@ static void fail(const char *message)
 
 static double now(void)
 {
+#if defined(_WIN32)
+	LARGE_INTEGER counter;
+	LARGE_INTEGER frequency;
+	if (!QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0)
+		fail("QueryPerformanceFrequency");
+	if (!QueryPerformanceCounter(&counter))
+		fail("QueryPerformanceCounter");
+	return (double)counter.QuadPart / (double)frequency.QuadPart;
+#else
 	struct timespec t;
 	if (clock_gettime(CLOCK_MONOTONIC_RAW, &t)) fail("clock_gettime");
 	return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
+#endif
 }
 
 static uint32_t positive(const char *s)
@@ -56,6 +74,16 @@ static uint64_t checksum(uint64_t h, const void *data, size_t size)
 	return h;
 }
 
+#if defined(_WIN32)
+#define LOAD(name) \
+	__typeof__(&name) p_##name; \
+	do { \
+		FARPROC symbol = GetProcAddress((HMODULE)library, #name); \
+		if (!symbol) fail("GetProcAddress " #name); \
+		_Static_assert(sizeof(symbol) == sizeof(p_##name), "function pointer size"); \
+		memcpy(&p_##name, &symbol, sizeof(symbol)); \
+	} while (0)
+#else
 #define LOAD(name) \
 	__typeof__(&name) p_##name; \
 	do { \
@@ -64,6 +92,7 @@ static uint64_t checksum(uint64_t h, const void *data, size_t size)
 		_Static_assert(sizeof(symbol) == sizeof(p_##name), "function pointer size"); \
 		memcpy(&p_##name, &symbol, sizeof(symbol)); \
 	} while (0)
+#endif
 
 int main(int argc, char **argv)
 {
@@ -94,8 +123,14 @@ int main(int argc, char **argv)
 	for (uint32_t i = 0; i < ticks; ++i)
 		if (inputs[i].respawn) fail("respawn schedule needs the race layer");
 
-	void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+	void *library =
+#if defined(_WIN32)
+		LoadLibraryA(argv[1]);
+	if (!library) fail("LoadLibrary");
+#else
+		dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
 	if (!library) fail(dlerror());
+#endif
 	LOAD(TmnfTrack_Load); LOAD(TmnfTrack_Unload);
 	LOAD(World_Create); LOAD(World_Destroy);
 	LOAD(World_GetPhysicsWorld); LOAD(World_GetPlayerVehicle);
@@ -159,20 +194,38 @@ int main(int argc, char **argv)
 		if (!repetition) expected_hash = h;
 		else {
 			if (h != expected_hash) fail("repeat changed final state");
+#if defined(_WIN32)
+			/* ru_maxrss equivalent: peak working set, in KiB. */
+			PROCESS_MEMORY_COUNTERS counters;
+			long peak_rss_kib;
+			if (!GetProcessMemoryInfo(
+					GetCurrentProcess(), &counters,
+					sizeof(counters)))
+				fail("GetProcessMemoryInfo");
+			peak_rss_kib = (long)(counters.PeakWorkingSetSize / 1024);
+#else
 			struct rusage usage;
 			if (getrusage(RUSAGE_SELF, &usage)) fail("getrusage");
+			long peak_rss_kib = usage.ru_maxrss;
+#endif
 			printf("{\"trial\":%u,\"worlds\":%u,\"ticks\":%" PRIu64
 				",\"seconds\":%.9f,\"ticks_per_second\":%.3f,\"final_speed_mps\":%.9f,"
 				"\"state_fnv1a64\":\"%016" PRIx64 "\",\"track_load_seconds\":%.9f,"
 				"\"peak_rss_kib\":%ld,\"mean_speed_mps\":%.9f,\"moving_tick_fraction\":%.9f}\n",
 				repetition - 1, count, (uint64_t)count * ticks, elapsed,
 				(double)count * ticks / elapsed, speed_sum / count, h,
-				load_seconds, usage.ru_maxrss, motion_sum / ticks, (double)moving_ticks / ticks);
+				load_seconds,
+				peak_rss_kib,
+				motion_sum / ticks, (double)moving_ticks / ticks);
 			fflush(stdout);
 		}
 	}
 	free(vehicles); free(physics); free(worlds); free(inputs);
 	p_TmnfTrack_Unload(track);
+#if defined(_WIN32)
+	FreeLibrary((HMODULE)library);
+#else
 	dlclose(library);
+#endif
 	return 0;
 }

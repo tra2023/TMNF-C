@@ -9,6 +9,16 @@
 
 #include "track.h"
 
+#if defined(_WIN32)
+/* MinGW-w64 and MSVC provide _putenv_s instead of setenv. */
+static int tmnf_test_setenv(const char *name, const char *value)
+{
+	return _putenv_s(name, value);
+}
+#define setenv(name, value, overwrite) \
+	((void)(overwrite), tmnf_test_setenv((name), (value)))
+#endif
+
 static uint32_t seed = 0x98bc70d1;
 static uint32_t random_u32(void)
 {

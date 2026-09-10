@@ -34,7 +34,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON_SOURCES = ("tmnf_rl", "test_tmnf_rl.py", "test_tmnf_env.py")
-BUILD_ARTIFACTS = ("libtmnf_physics.so", "export_viewer_scene")
+LIB_SUFFIX = ".dll" if os.name == "nt" else ".so"
+EXE_SUFFIX = ".exe" if os.name == "nt" else ""
+BUILD_ARTIFACTS = (f"libtmnf_physics{LIB_SUFFIX}", f"export_viewer_scene{EXE_SUFFIX}")
 
 
 def git(*args: str, cwd: Path = ROOT) -> str:
@@ -59,11 +61,11 @@ def package_sha256(package: Path) -> str:
 
 def live_hashes(build: Path) -> dict[str, str]:
     hashes = {
-        "physics_sha256": sha256_file(build / "libtmnf_physics.so"),
+        "physics_sha256": sha256_file(build / f"libtmnf_physics{LIB_SUFFIX}"),
         "code_sha256": package_sha256(ROOT / "python" / "tmnf_rl"),
     }
-    if (build / "libtmnf_cuda.so").is_file():
-        hashes["cuda_sha256"] = sha256_file(build / "libtmnf_cuda.so")
+    if (build / f"libtmnf_cuda{LIB_SUFFIX}").is_file():
+        hashes["cuda_sha256"] = sha256_file(build / f"libtmnf_cuda{LIB_SUFFIX}")
     return hashes
 
 
@@ -93,8 +95,8 @@ def sync_tree(tree: Path, build: Path) -> str:
         shutil.copy2(build / name, tree / "build" / name)
     # CUDA binding/parity tests must exercise the library that was built. An
     # old copy must not make a CPU-only build appear to have CUDA coverage.
-    cuda_source = build / "libtmnf_cuda.so"
-    cuda_target = tree / "build" / "libtmnf_cuda.so"
+    cuda_source = build / f"libtmnf_cuda{LIB_SUFFIX}"
+    cuda_target = tree / "build" / f"libtmnf_cuda{LIB_SUFFIX}"
     if cuda_source.is_file():
         shutil.copy2(cuda_source, cuda_target)
     else:

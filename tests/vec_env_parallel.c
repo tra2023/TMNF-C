@@ -6,8 +6,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(_WIN32)
+#include "tmnf_test_spawn.h"
+#else
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 #include "route.h"
 #include "vec_env.h"
@@ -119,11 +123,72 @@ static void *run_concurrent_step(void *argument)
 	return NULL;
 }
 
+static void run_concurrent_step_child(
+	const char *track_path,
+	const char *vehicle_path,
+	const char *route_path)
+{
+	TmnfTrack *track;
+	tmnf_test_silence_stderr();
+	track = TmnfTrack_Load(track_path, A01_SHA256);
+	TmnfWorld *owner = World_Create(track, vehicle_path);
+	TmnfPhysicsWorld *world = World_GetPhysicsWorld(owner);
+	uint32_t player_index = 0;
+	TmnfRoute *route = TmnfRoute_Load(route_path, A01_SHA256);
+	TmnfVecEnvConfig config = TmnfVecEnv_DefaultConfig();
+	config.max_race_ticks = UINT32_MAX;
+	config.horizon_ticks = UINT32_MAX;
+	config.off_track_grace_ticks = UINT32_MAX;
+	config.stuck_grace_ticks = UINT32_MAX;
+	TmnfVecEnv env;
+	TmnfVecEnv_Init(
+		&env, &world, &player_index, 1, route, &config);
+
+	uint8_t action = 4;
+	TmnfStepResult first_result;
+	ConcurrentStep step = {
+		.env = &env,
+		.actions = &action,
+		.results = &first_result,
+	};
+	pthread_t worker;
+	if (pthread_create(
+			&worker, NULL, run_concurrent_step, &step) != 0) {
+		fprintf(stderr, "vec env parallel: child thread failed\n");
+		exit(2);
+	}
+	while (atomic_load_explicit(
+			&env.active_operation,
+			memory_order_acquire) == 0) {
+		sched_yield();
+	}
+
+	TmnfStepResult second_result;
+	TmnfVecEnv_StepDiscrete(
+		&env, &action, 1, &second_result);
+	/* Survived: the parent treats exit 0 as "did not abort". */
+	exit(0);
+}
+
 static void require_concurrent_step_aborts(
 	const char *track_path,
 	const char *vehicle_path,
 	const char *route_path)
 {
+#if defined(_WIN32)
+	/* Re-executed child rebuilds the case from the asset paths; any
+	 * nonzero exit means it aborted as expected. */
+	char arguments[3 * MAX_PATH + 64];
+	snprintf(arguments, sizeof(arguments),
+		TMNF_TEST_CHILD_ARG " concurrent \"%s\" \"%s\" \"%s\"",
+		track_path, vehicle_path, route_path);
+	if (!tmnf_test_spawn_aborted(arguments)) {
+		fprintf(stderr,
+			"vec env parallel: concurrent step did not abort\n");
+		exit(1);
+	}
+	printf("vec env parallel: concurrent step aborted\n");
+#else
 	pid_t child = fork();
 	if (child < 0) {
 		perror("vec env parallel: fork");
@@ -182,6 +247,7 @@ static void require_concurrent_step_aborts(
 		exit(1);
 	}
 	printf("vec env parallel: concurrent step aborted\n");
+#endif
 }
 
 static void run_sharding(
@@ -400,6 +466,14 @@ static void run_analog_sharding(
 
 int main(int argc, char **argv)
 {
+#if defined(_WIN32)
+	/* Re-executed abort child: prog --tmnf-child concurrent T V R. */
+	if (argc == 6 && strcmp(argv[1], TMNF_TEST_CHILD_ARG) == 0 &&
+		strcmp(argv[2], "concurrent") == 0) {
+		run_concurrent_step_child(argv[3], argv[4], argv[5]);
+		return 0;
+	}
+#endif
 	if (argc != 4) {
 		fprintf(stderr,
 			"usage: vec_env_parallel TRACK VEHICLE ROUTE\n");

@@ -1,3 +1,12 @@
+/* Compares the port's asin/acos against the game CRT by mapping the
+ * 32-bit TmForever.exe image at its 0x00400000 base and calling into it
+ * with x87 inline assembly. This is inherently Linux-x86-only: it needs
+ * a 32-bit address space, MAP_FIXED at the image base, and 32-bit asm.
+ * It is not built by CMake; run it on a 32-bit Linux host. */
+#if !defined(__linux__) || !defined(__i386__)
+#error "crt_math_test maps the 32-bit TmForever.exe image: Linux x86 only"
+#endif
+
 #include "gm.h"
 
 #include <errno.h>

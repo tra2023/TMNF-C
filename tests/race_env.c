@@ -1,12 +1,16 @@
-#include <fcntl.h>
 #include <math.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(_WIN32)
+#include "tmnf_test_spawn.h"
+#else
+#include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 #include "race.h"
 #include "vec_env.h"
@@ -1112,11 +1116,42 @@ static uint32_t minimum_finish_ticks(const TmnfRoute *route)
 	return (uint32_t)ceil(total / TMNF_MAX_LINEAR_SPEED_MPS / 0.01);
 }
 
+#if defined(_WIN32)
+/* Asset paths for the re-executed abort child, set by
+ * test_autoreset_and_failures (the only chain reaching expect_init_abort). */
+static const char *g_child_track_path;
+static const char *g_child_vehicle_path;
+static const char *g_child_route_path;
+#endif
+
+/* Abort-case ids for the re-executed Windows child, matching the three
+ * expect_init_abort call sites. The POSIX fork branch ignores them. */
+enum {
+	ABORT_SHORT_HORIZON = 0,
+	ABORT_SHORT_RACE_TIMEOUT = 1,
+	ABORT_STEPPED_WORLD = 2,
+};
+
 static void expect_init_abort(
 	TmnfPhysicsWorld **world, uint32_t *player_index,
 	const TmnfRoute *route, const TmnfVecEnvConfig *config,
-	const char *message)
+	const char *message, unsigned kase)
 {
+#if defined(_WIN32)
+	/* Re-executed child rebuilds the case from the asset paths below;
+	 * any nonzero exit means it aborted as expected. */
+	char arguments[3 * MAX_PATH + 64];
+	(void)world;
+	(void)player_index;
+	(void)route;
+	(void)config;
+	snprintf(arguments, sizeof(arguments),
+		TMNF_TEST_CHILD_ARG " %u \"%s\" \"%s\" \"%s\"",
+		kase, g_child_track_path, g_child_vehicle_path,
+		g_child_route_path);
+	require(tmnf_test_spawn_aborted(arguments), message);
+#else
+	(void)kase;
 	fflush(stderr);
 	pid_t child = fork();
 	require(child >= 0, "fork failed");
@@ -1131,6 +1166,7 @@ static void expect_init_abort(
 	int status = 0;
 	require(waitpid(child, &status, 0) == child, "waitpid failed");
 	require(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT, message);
+#endif
 }
 
 static void test_horizon_derivation_and_fail_fast(
@@ -1169,11 +1205,13 @@ static void test_horizon_derivation_and_fail_fast(
 
 	config.horizon_ticks = minimum - 1;
 	expect_init_abort(world, player_index, route, &config,
-		"horizon below the speed-cap finish bound did not abort");
+		"horizon below the speed-cap finish bound did not abort",
+		ABORT_SHORT_HORIZON);
 	config.horizon_ticks = 0;
 	config.max_race_ticks = minimum - 1;
 	expect_init_abort(world, player_index, route, &config,
-		"race timeout below the speed-cap finish bound did not abort");
+		"race timeout below the speed-cap finish bound did not abort",
+		ABORT_SHORT_RACE_TIMEOUT);
 }
 
 static void place_car(TmnfPhysicsCorpus *corpus, GmVec3 position)
@@ -1202,11 +1240,63 @@ static void renew_world(
 	*world = World_GetPhysicsWorld(*owner);
 }
 
+#if defined(_WIN32)
+/* Re-executed abort child: rebuilds the case from the asset paths. Setup
+ * Inits that must succeed run in the parent first (test_autoreset does
+ * them directly), so reaching the final Init proves nothing silently. */
+static void run_init_abort_child(
+	unsigned kase, const char *track_path,
+	const char *vehicle_path, const char *route_path)
+{
+	TmnfTrack *track = TmnfTrack_Load(track_path, A01_SHA256);
+	TmnfWorld *owner = NULL;
+	TmnfPhysicsWorld *world = NULL;
+	renew_world(track, vehicle_path, &owner, &world);
+	uint32_t player_index = 0;
+	TmnfRoute *route = TmnfRoute_Load(route_path, A01_SHA256);
+	uint32_t minimum = minimum_finish_ticks(route);
+	TmnfVecEnvConfig config = TmnfVecEnv_DefaultConfig();
+	TmnfVecEnv env;
+
+	tmnf_test_silence_stderr();
+	if (kase == ABORT_SHORT_HORIZON) {
+		config.horizon_ticks = minimum - 1;
+		TmnfVecEnv_Init(&env, &world, &player_index, 1, route, &config);
+	} else if (kase == ABORT_SHORT_RACE_TIMEOUT) {
+		config.max_race_ticks = minimum - 1;
+		TmnfVecEnv_Init(&env, &world, &player_index, 1, route, &config);
+	} else if (kase == ABORT_STEPPED_WORLD) {
+		config.max_race_ticks = 2000;
+		config.horizon_ticks = minimum;
+		config.off_track_grace_ticks = 1000;
+		config.stuck_grace_ticks = 1000;
+		TMNFRaceInputs gas = { .accelerate = 1 };
+		for (uint32_t tick = 0; tick < 50; ++tick) {
+			CTrackManiaControlPlayerInput_UpdateVehicleStateFromInputs(
+				&gas, World_GetPlayerVehicle(owner));
+			World_AdvanceTimer(owner, TMNF_RACE_TICK_MS);
+			CHmsZoneDynamic_PhysicsStep2(world, TMNF_RACE_TICK_MS);
+		}
+		TmnfVecEnv_Init(&env, &world, &player_index, 1, route, &config);
+	} else {
+		/* Unreachable: main validates the case id. */
+		exit(2);
+	}
+	/* Survived: the parent treats exit 0 as "did not abort". */
+	exit(0);
+}
+#endif
+
 static void test_autoreset_and_failures(
 	const char *track_path,
 	const char *vehicle_path,
 	const char *route_path)
 {
+#if defined(_WIN32)
+	g_child_track_path = track_path;
+	g_child_vehicle_path = vehicle_path;
+	g_child_route_path = route_path;
+#endif
 	TmnfTrack *track = TmnfTrack_Load(track_path, A01_SHA256);
 	TmnfWorld *owner = NULL;
 	TmnfPhysicsWorld *world = NULL;
@@ -1253,7 +1343,7 @@ static void test_autoreset_and_failures(
 		CHmsZoneDynamic_PhysicsStep2(world, TMNF_RACE_TICK_MS);
 	}
 	expect_init_abort(&world, &player_index, route, &config,
-		"init over a stepped world did not abort");
+		"init over a stepped world did not abort", ABORT_STEPPED_WORLD);
 
 	renew_world(track, vehicle_path, &owner, &world);
 	config.max_race_ticks = minimum;
@@ -1662,6 +1752,21 @@ static void test_return_identities(
 
 int main(int argc, char **argv)
 {
+#if defined(_WIN32)
+	/* Re-executed abort child: prog --tmnf-child CASE TRACK VEHICLE ROUTE.
+	 * An unknown case exits 0 ("survived") so the parent fails instead of
+	 * passing vacuously. */
+	if (argc == 6 && strcmp(argv[1], TMNF_TEST_CHILD_ARG) == 0) {
+		char *end = NULL;
+		unsigned long kase = strtoul(argv[2], &end, 10);
+		if (end == argv[2] || *end != '\0' ||
+			kase > ABORT_STEPPED_WORLD)
+			return 0;
+		run_init_abort_child(
+			(unsigned)kase, argv[3], argv[4], argv[5]);
+		return 0;
+	}
+#endif
 	if (argc != 5) {
 		fprintf(stderr,
 			"usage: race_env TRACK VEHICLE ROUTE POLICY_LAP_INPUTS\n");

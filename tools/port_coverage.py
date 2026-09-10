@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import csv
+import os
 import pathlib
 import re
 import struct
@@ -11,6 +12,7 @@ import subprocess
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+EXE_SUFFIX = ".exe" if os.name == "nt" else ""
 VA_RE = re.compile(r"\b0x([0-9A-Fa-f]{8})(?![0-9A-Fa-f])")
 
 
@@ -114,7 +116,7 @@ def harness_vas() -> tuple[set[int], list[str]]:
     validated: set[int] = set()
     problems: list[str] = []
     for name, args, implicit_va in HARNESSES:
-        binary = ROOT / "build" / "tests" / name
+        binary = ROOT / "build" / "tests" / (name + EXE_SUFFIX)
         if not binary.exists():
             problems.append(f"{name}: not built, its coverage is unknown")
             continue

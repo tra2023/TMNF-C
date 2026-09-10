@@ -1,9 +1,14 @@
 #include <assert.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(_WIN32)
+#include "tmnf_test_spawn.h"
+#else
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 #include "vehicle_compute.h"
 
@@ -202,11 +207,28 @@ static void fixture_init(Fixture *fixture)
 	fixture->compute.post_force = post_force;
 }
 
-static void expect_abort(Fixture *fixture)
+/* Abort-case ids for the re-executed Windows child, which rebuilds the
+ * deterministic fixture from argv (see main). */
+enum {
+	ABORT_FAKE_CONTACTS = 0,
+	ABORT_WATER_FORCES = 1,
+	ABORT_FRICTION_MODEL_4 = 2,
+};
+
+static void expect_abort(Fixture *fixture, unsigned kase)
 {
+#if defined(_WIN32)
+	char arguments[64];
+	/* The fixture is rebuilt inside the child; nothing is inherited. */
+	(void)fixture;
+	snprintf(
+		arguments, sizeof(arguments), TMNF_TEST_CHILD_ARG " %u", kase);
+	assert(tmnf_test_spawn_aborted(arguments));
+#else
 	pid_t child = fork();
 	int status;
 
+	(void)kase;
 	assert(child >= 0);
 	if (child == 0) {
 		TMNFVehicleComputeForces_PhysicsStep2Adapter(
@@ -216,6 +238,7 @@ static void expect_abort(Fixture *fixture)
 	assert(waitpid(child, &status, 0) == child);
 	assert(WIFSIGNALED(status));
 	assert(WTERMSIG(status) == SIGABRT);
+#endif
 }
 
 static void fixture_destroy(Fixture *fixture)
@@ -226,9 +249,34 @@ static void fixture_destroy(Fixture *fixture)
 	free((void *)fixture->one_aux_curve.lower_bounds);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
 	Fixture fixture;
+
+#if defined(_WIN32)
+	/* Re-executed abort child: rebuild the deterministic fixture for
+	 * the requested case and run it. Returning means it survived, and
+	 * the parent treats exit 0 as "did not abort". */
+	if (argc == 3 && strcmp(argv[1], TMNF_TEST_CHILD_ARG) == 0) {
+		unsigned long kase = strtoul(argv[2], NULL, 10);
+		fixture_init(&fixture);
+		if (kase == ABORT_FAKE_CONTACTS)
+			fixture.compute.fake_contacts_active = 1;
+		else if (kase == ABORT_WATER_FORCES)
+			fixture.compute.water_forces_active = 1;
+		else if (kase == ABORT_FRICTION_MODEL_4)
+			fixture.contact_tuning.friction_model = 4;
+		else
+			return 2;
+		tmnf_test_silence_stderr();
+		TMNFVehicleComputeForces_PhysicsStep2Adapter(
+			&fixture.compute, &fixture.vehicle, 0.1f);
+		return 0;
+	}
+#else
+	(void)argc;
+	(void)argv;
+#endif
 
 	fixture_init(&fixture);
 	TMNFVehicleComputeForces_PhysicsStep2Adapter(
@@ -245,17 +293,17 @@ int main(void)
 
 	fixture_init(&fixture);
 	fixture.compute.fake_contacts_active = 1;
-	expect_abort(&fixture);
+	expect_abort(&fixture, ABORT_FAKE_CONTACTS);
 	fixture_destroy(&fixture);
 
 	fixture_init(&fixture);
 	fixture.compute.water_forces_active = 1;
-	expect_abort(&fixture);
+	expect_abort(&fixture, ABORT_WATER_FORCES);
 	fixture_destroy(&fixture);
 
 	fixture_init(&fixture);
 	fixture.contact_tuning.friction_model = 4;
-	expect_abort(&fixture);
+	expect_abort(&fixture, ABORT_FRICTION_MODEL_4);
 	fixture_destroy(&fixture);
 	return 0;
 }
