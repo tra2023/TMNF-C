@@ -2,22 +2,31 @@
  * decoding, capture/restore) is mirrored by hand in src/cuda/tmnf_cuda_env.cu. Any
  * change here must be made there too;
  * tests/cuda_lockstep.c compares every result and snapshot byte. */
+#if defined(__linux__)
 #define _GNU_SOURCE
+#endif
 
 #include "vec_env.h"
 
 #include <errno.h>
 #include <limits.h>
-#include <linux/futex.h>
 #include <math.h>
-#include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/syscall.h>
-#include <unistd.h>
 
+#if defined(__linux__)
+#include <pthread.h>
+#include <sched.h>
+#elif defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
+
+#include "tmnf_thread.h"
 #include "vehicle_respawn.h"
 
 const float TMNF_OBSERVATION_LOOKAHEAD_METERS[
@@ -109,18 +118,25 @@ typedef struct {
 struct TmnfVecWorkerPool {
 	TmnfVecEnv *env;
 	uint32_t thread_count;
-	pthread_t *threads;
+	tmnf_thread_t *threads;
 	TmnfVecWorker *workers;
-	cpu_set_t *cpu_sets;
+	/* Optional TMNF_PIN_CPUS pinning, parsed once at creation. */
+	unsigned *pin_cpus;
+#if defined(__linux__)
 	cpu_set_t caller_original_cpu_set;
+#elif defined(_WIN32)
+	DWORD_PTR caller_original_mask;
+#endif
 	int caller_was_pinned;
 	TmnfVecJob job;
 	void *context;
 	_Alignas(64) _Atomic uint32_t generation;
 	_Alignas(64) _Atomic uint32_t completed;
+	tmnf_notify_t generation_notify;
+	tmnf_notify_t completed_notify;
 };
 
-static cpu_set_t *parse_cpu_list(uint32_t thread_count)
+static unsigned *parse_cpu_list(uint32_t thread_count)
 {
 	const char *text = getenv("TMNF_PIN_CPUS");
 	if (text == NULL)
@@ -128,7 +144,15 @@ static cpu_set_t *parse_cpu_list(uint32_t thread_count)
 	if (*text == '\0')
 		env_fail("TMNF_PIN_CPUS is empty");
 
-	cpu_set_t *sets = env_allocate(thread_count, sizeof(*sets));
+#if defined(__linux__)
+	const unsigned long max_cpu = (unsigned long)CPU_SETSIZE;
+#elif defined(_WIN32)
+	/* SetThreadAffinityMask takes one bit per processor. */
+	const unsigned long max_cpu = (unsigned long)8 * (unsigned long)sizeof(DWORD_PTR);
+#else
+	const unsigned long max_cpu = ULONG_MAX;
+#endif
+	unsigned *cpus = env_allocate(thread_count, sizeof(*cpus));
 	const char *cursor = text;
 	for (uint32_t index = 0; index < thread_count; ++index) {
 		if (*cursor < '0' || *cursor > '9')
@@ -136,14 +160,13 @@ static cpu_set_t *parse_cpu_list(uint32_t thread_count)
 		errno = 0;
 		char *end = NULL;
 		unsigned long cpu = strtoul(cursor, &end, 10);
-		if (errno != 0 || end == cursor || cpu >= CPU_SETSIZE)
+		if (errno != 0 || end == cursor || cpu >= max_cpu)
 			env_fail("TMNF_PIN_CPUS contains an invalid CPU number");
 		for (uint32_t previous = 0; previous < index; ++previous) {
-			if (CPU_ISSET((int)cpu, &sets[previous]))
+			if (cpus[previous] == (unsigned)cpu)
 				env_fail("TMNF_PIN_CPUS contains a duplicate CPU");
 		}
-		CPU_ZERO(&sets[index]);
-		CPU_SET((int)cpu, &sets[index]);
+		cpus[index] = (unsigned)cpu;
 		if (index + 1 == thread_count) {
 			if (*end != '\0')
 				env_fail("TMNF_PIN_CPUS count differs from thread count");
@@ -152,37 +175,28 @@ static cpu_set_t *parse_cpu_list(uint32_t thread_count)
 		}
 		cursor = end + 1;
 	}
-	return sets;
+	return cpus;
 }
 
-static void pin_thread(const cpu_set_t *set)
+#if defined(__linux__)
+static void pin_thread_to_cpu(unsigned cpu)
 {
-	if (pthread_setaffinity_np(pthread_self(), sizeof(*set), set) != 0)
+	cpu_set_t set;
+	CPU_ZERO(&set);
+	CPU_SET((int)cpu, &set);
+	if (pthread_setaffinity_np(pthread_self(), sizeof(set), &set) != 0)
 		env_fail("cannot pin worker thread");
 }
-
-static void futex_wait_for_change(
-	_Atomic uint32_t *address, uint32_t expected)
+#elif defined(_WIN32)
+static void pin_thread_to_cpu(unsigned cpu)
 {
-	for (;;) {
-		int result = (int)syscall(
-			SYS_futex, (uint32_t *)address,
-			FUTEX_WAIT_PRIVATE, expected, NULL, NULL, 0);
-		if (result == 0 || errno == EAGAIN)
-			return;
-		if (errno != EINTR)
-			env_fail("futex wait failed");
-	}
+	DWORD_PTR mask = (DWORD_PTR)1 << cpu;
+	if (SetThreadAffinityMask(GetCurrentThread(), mask) == 0)
+		env_fail("cannot pin worker thread");
 }
-
-static void futex_wake(_Atomic uint32_t *address, int count)
-{
-	if (syscall(
-			SYS_futex, (uint32_t *)address,
-			FUTEX_WAKE_PRIVATE, count, NULL, NULL, 0) < 0) {
-		env_fail("futex wake failed");
-	}
-}
+#else
+static void pin_thread_to_cpu(unsigned cpu) { (void)cpu; }
+#endif
 
 static void worker_range(
 	const TmnfVecWorkerPool *pool, uint32_t worker_index,
@@ -199,15 +213,16 @@ static void *worker_main(void *argument)
 {
 	TmnfVecWorker *worker = argument;
 	TmnfVecWorkerPool *pool = worker->pool;
-	if (pool->cpu_sets != NULL)
-		pin_thread(&pool->cpu_sets[worker->index]);
+	if (pool->pin_cpus != NULL)
+		pin_thread_to_cpu(pool->pin_cpus[worker->index]);
 	uint32_t seen_generation = 0;
 	for (;;) {
 		uint32_t generation = atomic_load_explicit(
 			&pool->generation, memory_order_acquire);
 		while (generation == seen_generation) {
-			futex_wait_for_change(
-				&pool->generation, seen_generation);
+			tmnf_notify_wait_for_change(
+				&pool->generation_notify, &pool->generation,
+				seen_generation);
 			generation = atomic_load_explicit(
 				&pool->generation, memory_order_acquire);
 		}
@@ -223,7 +238,8 @@ static void *worker_main(void *argument)
 		uint32_t completed = atomic_fetch_add_explicit(
 			&pool->completed, 1, memory_order_release) + 1;
 		if (completed == pool->thread_count - 1)
-			futex_wake(&pool->completed, 1);
+			tmnf_notify_wake(
+				&pool->completed_notify, &pool->completed, 1);
 	}
 }
 
@@ -238,14 +254,33 @@ static TmnfVecWorkerPool *worker_pool_create(
 	pool->thread_count = thread_count;
 	atomic_init(&pool->generation, 0);
 	atomic_init(&pool->completed, 0);
-	pool->cpu_sets = parse_cpu_list(thread_count);
-	if (pool->cpu_sets != NULL) {
+	if (tmnf_notify_init(&pool->generation_notify) != 0)
+		env_fail("cannot create worker threads");
+	if (tmnf_notify_init(&pool->completed_notify) != 0) {
+		tmnf_notify_destroy(&pool->generation_notify);
+		env_fail("cannot create worker threads");
+	}
+	pool->pin_cpus = parse_cpu_list(thread_count);
+#if !defined(__linux__) && !defined(_WIN32)
+	if (pool->pin_cpus != NULL)
+		env_fail("TMNF_PIN_CPUS is only supported on Linux and Windows");
+#endif
+	if (pool->pin_cpus != NULL) {
+#if defined(__linux__)
 		if (pthread_getaffinity_np(
 				pthread_self(), sizeof(pool->caller_original_cpu_set),
 				&pool->caller_original_cpu_set) != 0) {
 			env_fail("cannot read caller thread affinity");
 		}
-		pin_thread(&pool->cpu_sets[0]);
+		pin_thread_to_cpu(pool->pin_cpus[0]);
+#elif defined(_WIN32)
+		/* SetThreadAffinityMask returns the previous mask, so saving
+		 * and pinning the caller is one call. */
+		pool->caller_original_mask = SetThreadAffinityMask(
+			GetCurrentThread(), (DWORD_PTR)1 << pool->pin_cpus[0]);
+		if (pool->caller_original_mask == 0)
+			env_fail("cannot pin worker thread");
+#endif
 		pool->caller_was_pinned = 1;
 	}
 	if (thread_count == 1)
@@ -259,8 +294,8 @@ static TmnfVecWorkerPool *worker_pool_create(
 	for (uint32_t i = 0; i < background_count; ++i) {
 		pool->workers[i].pool = pool;
 		pool->workers[i].index = i + 1;
-		if (pthread_create(
-				&pool->threads[i], NULL, worker_main,
+		if (tmnf_thread_create(
+				&pool->threads[i], worker_main,
 				&pool->workers[i]) != 0) {
 			env_fail("cannot create worker thread");
 		}
@@ -277,21 +312,33 @@ static void worker_pool_destroy(TmnfVecWorkerPool *pool)
 		pool->job = NULL;
 		atomic_fetch_add_explicit(
 			&pool->generation, 1, memory_order_release);
-		futex_wake(&pool->generation, INT_MAX);
+		tmnf_notify_wake(
+			&pool->generation_notify, &pool->generation, INT_MAX);
 		for (uint32_t i = 0; i < background_count; ++i) {
-			if (pthread_join(pool->threads[i], NULL) != 0)
+			if (tmnf_thread_join(pool->threads[i]) != 0)
 				env_fail("cannot join worker thread");
 		}
 	}
 	free(pool->workers);
 	free(pool->threads);
-	if (pool->caller_was_pinned != 0 &&
-		pthread_setaffinity_np(
-			pthread_self(), sizeof(pool->caller_original_cpu_set),
-			&pool->caller_original_cpu_set) != 0) {
-		env_fail("cannot restore caller thread affinity");
+	if (pool->caller_was_pinned != 0) {
+#if defined(__linux__)
+		if (pthread_setaffinity_np(
+				pthread_self(), sizeof(pool->caller_original_cpu_set),
+				&pool->caller_original_cpu_set) != 0) {
+			env_fail("cannot restore caller thread affinity");
+		}
+#elif defined(_WIN32)
+		if (SetThreadAffinityMask(
+				GetCurrentThread(), pool->caller_original_mask) == 0) {
+			env_fail("cannot restore caller thread affinity");
+		}
+#endif
 	}
-	free(pool->cpu_sets);
+	free(pool->pin_cpus);
+	if (tmnf_notify_destroy(&pool->completed_notify) != 0 ||
+		tmnf_notify_destroy(&pool->generation_notify) != 0)
+		env_fail("cannot destroy worker threads");
 	free(pool);
 }
 
@@ -308,7 +355,8 @@ static void dispatch_job(
 	atomic_fetch_add_explicit(
 		&pool->generation, 1, memory_order_release);
 	if (pool->thread_count > 1)
-		futex_wake(&pool->generation, INT_MAX);
+		tmnf_notify_wake(
+			&pool->generation_notify, &pool->generation, INT_MAX);
 
 	uint32_t begin;
 	uint32_t end;
@@ -319,7 +367,8 @@ static void dispatch_job(
 	uint32_t completed = atomic_load_explicit(
 		&pool->completed, memory_order_acquire);
 	while (completed != expected) {
-		futex_wait_for_change(&pool->completed, completed);
+		tmnf_notify_wait_for_change(
+			&pool->completed_notify, &pool->completed, completed);
 		completed = atomic_load_explicit(
 			&pool->completed, memory_order_acquire);
 	}
