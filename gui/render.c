@@ -11,6 +11,9 @@
 
 #define RENDER_MAX_TRIS 4096
 #define RENDER_PI 3.14159265358979323846f
+#define CAMERA_LOW_SPEED 0.75f
+#define CAMERA_FULL_SPEED 2.0f
+#define CAMERA_REVERSE_SPEED 0.5f
 
 typedef struct {
 	float x, y, z;
@@ -59,8 +62,9 @@ struct Renderer {
 	int geometry_overflow;
 	int camera_initialized;
 	int have_previous_elapsed;
-	Vec3 camera_eye;
-	Vec3 camera_target;
+	Vec3 camera_anchor;
+	float camera_yaw;
+	float camera_boom_scale;
 	float previous_elapsed_seconds;
 	LARGE_INTEGER fps_frequency;
 	LARGE_INTEGER fps_last_time;
@@ -1296,82 +1300,178 @@ static float camera_obstruction_distance(float hit_distance)
 	return hit_distance - margin;
 }
 
-static Vec3 obstruct_camera_eye(
+static float camera_obstruction_scale(
 	const TmnfTrack *track, Vec3 anchor, Vec3 desired_eye)
 {
 	Vec3 boom = vec3_sub(desired_eye, anchor);
-	float length = sqrtf(vec3_dot(boom, boom));
-	if (length <= 1e-4f)
-		return desired_eye;
+	float length_sq = vec3_dot(boom, boom);
+	if (!isfinite(length_sq) || length_sq <= 1e-8f)
+		return 1.0f;
+	float length = sqrtf(length_sq);
 	Vec3 direction = vec3_mul(boom, 1.0f / length);
 	TrackRayHit hit = trace_track(track, anchor, direction, length);
 	if (!hit.hit)
-		return desired_eye;
-	return vec3_add(anchor,
-		vec3_mul(direction, camera_obstruction_distance(hit.distance)));
+		return 1.0f;
+	float scale = camera_obstruction_distance(hit.distance) / length;
+	return fmaxf(0.0f, fminf(1.0f, scale));
 }
 
-static void make_camera(
-	Renderer *renderer, Camera *camera, const TmnfTrack *track,
-	const TmnfWorld *world, int width, int height, float elapsed_seconds)
+static Vec3 obstruct_camera_eye(
+	const TmnfTrack *track, Vec3 anchor, Vec3 desired_eye)
 {
-	const CHmsStateDyna *state = World_GetPlayerState(world);
-	float forward_x = state->rot.m[2];
-	float forward_z = state->rot.m[8];
-	float horizontal = sqrtf(forward_x * forward_x + forward_z * forward_z);
-	if (horizontal < 1e-4f) {
-		forward_x = 0.0f;
-		forward_z = 1.0f;
-	} else {
-		forward_x /= horizontal;
-		forward_z /= horizontal;
-	}
-	float speed = fabsf(state->linVel.x * forward_x +
-		state->linVel.z * forward_z);
-	float look_ahead = 3.0f + fminf(speed * 0.08f, 2.0f);
-	float boom_length = 7.5f + fminf(speed * 0.025f, 1.0f);
-	Vec3 car_pos = vec3(state->pos.x, state->pos.y, state->pos.z);
-	Vec3 desired_eye = vec3(
-		car_pos.x - forward_x * boom_length,
-		car_pos.y + 3.6f,
-		car_pos.z - forward_z * boom_length);
-	Vec3 desired_target = vec3(
-		car_pos.x + forward_x * look_ahead, car_pos.y + 0.55f,
-		car_pos.z + forward_z * look_ahead);
+	float scale = camera_obstruction_scale(track, anchor, desired_eye);
+	return vec3_add(anchor,
+		vec3_mul(vec3_sub(desired_eye, anchor), scale));
+}
 
-	if (!renderer->camera_initialized ||
-		vec3_distance(renderer->camera_target, desired_target) > 12.0f ||
-		vec3_distance(renderer->camera_eye, desired_eye) > 20.0f) {
-		renderer->camera_eye = desired_eye;
-		renderer->camera_target = desired_target;
-		renderer->camera_initialized = 1;
+static Vec3 smooth_camera_obstruction(
+	Renderer *renderer, const TmnfTrack *track, Vec3 anchor,
+	Vec3 desired_eye, float dt)
+{
+	float desired_scale = camera_obstruction_scale(track, anchor, desired_eye);
+	float scale = renderer->camera_boom_scale;
+	if (!isfinite(scale))
+		scale = desired_scale;
+	scale = fmaxf(0.0f, fminf(1.0f, scale));
+	if (desired_scale < scale) {
+		/* Pull in immediately, but release the boom smoothly. */
+		scale = desired_scale;
 	} else {
-		float dt = 1.0f / 60.0f;
-		if (renderer->have_previous_elapsed)
-			dt = elapsed_seconds - renderer->previous_elapsed_seconds;
 		if (!isfinite(dt) || dt <= 0.0f)
 			dt = 1.0f / 60.0f;
 		if (dt > 0.1f)
 			dt = 0.1f;
-		float eye_blend = 1.0f - expf(-8.0f * dt);
-		float target_blend = 1.0f - expf(-10.0f * dt);
-		renderer->camera_eye = vec3_add(renderer->camera_eye,
-			vec3_mul(vec3_sub(desired_eye, renderer->camera_eye), eye_blend));
-		renderer->camera_target = vec3_add(renderer->camera_target,
-			vec3_mul(vec3_sub(desired_target, renderer->camera_target),
-				target_blend));
+		float release_blend = 1.0f - expf(-8.0f * dt);
+		scale += (desired_scale - scale) * release_blend;
 	}
-	renderer->previous_elapsed_seconds = elapsed_seconds;
-	renderer->have_previous_elapsed = 1;
+	renderer->camera_boom_scale = scale;
+	return vec3_add(anchor,
+		vec3_mul(vec3_sub(desired_eye, anchor), scale));
+}
+
+static float camera_wrap_angle(float angle)
+{
+	if (!isfinite(angle))
+		return 0.0f;
+	float wrapped = fmodf(angle, 2.0f * RENDER_PI);
+	if (wrapped > RENDER_PI)
+		wrapped -= 2.0f * RENDER_PI;
+	else if (wrapped < -RENDER_PI)
+		wrapped += 2.0f * RENDER_PI;
+	return wrapped;
+}
+
+static float camera_lerp_angle(float from, float to, float blend)
+{
+	if (!isfinite(blend))
+		return camera_wrap_angle(from);
+	blend = fmaxf(0.0f, fminf(1.0f, blend));
+	float delta = camera_wrap_angle(to - from);
+	return camera_wrap_angle(from + delta * blend);
+}
+
+static float camera_desired_yaw(
+	float car_yaw, float velocity_yaw, float horizontal_speed,
+	float forward_speed, float current_yaw)
+{
+	car_yaw = camera_wrap_angle(car_yaw);
+	current_yaw = camera_wrap_angle(current_yaw);
+	if (!isfinite(horizontal_speed) || !isfinite(forward_speed) ||
+		!isfinite(velocity_yaw))
+		return car_yaw;
+	/* Reversing must not swing the camera around to face the car's nose. */
+	if (forward_speed < -CAMERA_REVERSE_SPEED)
+		return current_yaw;
+	float speed_blend = (horizontal_speed - CAMERA_LOW_SPEED) /
+		(CAMERA_FULL_SPEED - CAMERA_LOW_SPEED);
+	return camera_lerp_angle(car_yaw, velocity_yaw, speed_blend);
+}
+
+static void update_camera(
+	Renderer *renderer, Camera *camera, const TmnfTrack *track,
+	Vec3 car_pos, float car_yaw, float velocity_x, float velocity_z,
+	int width, int height, float elapsed_seconds)
+{
+	int valid_position = vec3_is_finite(car_pos);
+	int had_valid_anchor = renderer->camera_initialized &&
+		vec3_is_finite(renderer->camera_anchor);
+	if (!valid_position) {
+		car_pos = had_valid_anchor ?
+			renderer->camera_anchor : vec3(0.0f, 0.0f, 0.0f);
+	}
+	car_yaw = camera_wrap_angle(car_yaw);
+	float car_forward_x = sinf(car_yaw);
+	float car_forward_z = cosf(car_yaw);
+	float horizontal_speed = sqrtf(velocity_x * velocity_x +
+		velocity_z * velocity_z);
+	float forward_speed = velocity_x * car_forward_x +
+		velocity_z * car_forward_z;
+	if (!isfinite(horizontal_speed))
+		horizontal_speed = 0.0f;
+	if (!isfinite(forward_speed))
+		forward_speed = 0.0f;
+	float velocity_yaw = horizontal_speed > 1e-4f ?
+		atan2f(velocity_x, velocity_z) : car_yaw;
+
+	int snap = !renderer->camera_initialized ||
+		!vec3_is_finite(renderer->camera_anchor) ||
+		!isfinite(renderer->camera_yaw) ||
+		!isfinite(renderer->camera_boom_scale) ||
+		(valid_position &&
+			vec3_distance(renderer->camera_anchor, car_pos) > 20.0f);
+	float current_yaw = snap ? car_yaw : renderer->camera_yaw;
+	float desired_yaw = camera_desired_yaw(car_yaw, velocity_yaw,
+		horizontal_speed, forward_speed, current_yaw);
+
+	float dt = 1.0f / 60.0f;
+	if (renderer->have_previous_elapsed && isfinite(elapsed_seconds))
+		dt = elapsed_seconds - renderer->previous_elapsed_seconds;
+	if (!isfinite(dt) || dt <= 0.0f)
+		dt = 1.0f / 60.0f;
+	if (dt > 0.1f)
+		dt = 0.1f;
+
+	if (snap) {
+		renderer->camera_anchor = car_pos;
+		renderer->camera_yaw = desired_yaw;
+		renderer->camera_boom_scale = 1.0f;
+		renderer->camera_initialized = 1;
+	} else {
+		float yaw_blend = 1.0f - expf(-4.0f * dt);
+		float anchor_blend = 1.0f - expf(-10.0f * dt);
+		renderer->camera_yaw = camera_lerp_angle(
+			renderer->camera_yaw, desired_yaw, yaw_blend);
+		renderer->camera_anchor = vec3_add(renderer->camera_anchor,
+			vec3_mul(vec3_sub(car_pos, renderer->camera_anchor), anchor_blend));
+	}
+	if (!valid_position && !had_valid_anchor)
+		renderer->camera_initialized = 0;
+	if (isfinite(elapsed_seconds)) {
+		renderer->previous_elapsed_seconds = elapsed_seconds;
+		renderer->have_previous_elapsed = 1;
+	} else {
+		renderer->previous_elapsed_seconds = 0.0f;
+		renderer->have_previous_elapsed = 0;
+	}
+
+	float forward_x = sinf(renderer->camera_yaw);
+	float forward_z = cosf(renderer->camera_yaw);
+	float look_ahead = 4.0f + fminf(horizontal_speed * 0.06f, 2.0f);
+	float boom_length = 8.5f + fminf(horizontal_speed * 0.02f, 1.0f);
+	Vec3 eye = vec3(
+		renderer->camera_anchor.x - forward_x * boom_length,
+		renderer->camera_anchor.y + 4.2f,
+		renderer->camera_anchor.z - forward_z * boom_length);
+	Vec3 target = vec3(
+		renderer->camera_anchor.x + forward_x * look_ahead,
+		renderer->camera_anchor.y + 0.65f,
+		renderer->camera_anchor.z + forward_z * look_ahead);
 
 	/* Cast from the car itself, not the look-ahead target, which can be
 	 * inside or beyond a wall when the car is close to one. */
 	Vec3 anchor = vec3(car_pos.x, car_pos.y + 0.55f, car_pos.z);
-	renderer->camera_eye = obstruct_camera_eye(
-		track, anchor, renderer->camera_eye);
-
-	camera->eye = renderer->camera_eye;
-	Vec3 target = renderer->camera_target;
+	camera->eye = smooth_camera_obstruction(
+		renderer, track, anchor, eye, dt);
 	Vec3 view_delta = vec3_sub(target, camera->eye);
 	if (vec3_dot(view_delta, view_delta) < 1e-8f) {
 		target = vec3_add(anchor, vec3(forward_x, 0.0f, forward_z));
@@ -1389,12 +1489,36 @@ static void make_camera(
 	camera->cy = (float)height * 0.5f;
 }
 
+static void make_camera(
+	Renderer *renderer, Camera *camera, const TmnfTrack *track,
+	const TmnfWorld *world, int width, int height, float elapsed_seconds)
+{
+	const CHmsStateDyna *state = World_GetPlayerState(world);
+	float car_forward_x = state->rot.m[2];
+	float car_forward_z = state->rot.m[8];
+	float car_horizontal_sq = car_forward_x * car_forward_x +
+		car_forward_z * car_forward_z;
+	if (!isfinite(car_horizontal_sq) || car_horizontal_sq < 1e-8f) {
+		car_forward_x = 0.0f;
+		car_forward_z = 1.0f;
+	} else {
+		float inverse_horizontal = 1.0f / sqrtf(car_horizontal_sq);
+		car_forward_x *= inverse_horizontal;
+		car_forward_z *= inverse_horizontal;
+	}
+	float car_yaw = atan2f(car_forward_x, car_forward_z);
+	Vec3 car_pos = vec3(state->pos.x, state->pos.y, state->pos.z);
+	update_camera(renderer, camera, track, car_pos, car_yaw,
+		state->linVel.x, state->linVel.z, width, height, elapsed_seconds);
+}
+
 void Renderer_ResetCamera(Renderer *renderer)
 {
 	if (renderer == NULL)
 		return;
 	renderer->camera_initialized = 0;
 	renderer->have_previous_elapsed = 0;
+	renderer->camera_boom_scale = 1.0f;
 }
 
 Renderer *Renderer_Create(
@@ -1566,6 +1690,139 @@ static DrawTri make_test_triangle(float depth, uint32_t color)
 	return tri;
 }
 
+static int camera_state_self_test(Renderer *renderer, const char **failure)
+{
+	Camera camera;
+	Vec3 initial = vec3(1.0f, 2.0f, 3.0f);
+	Renderer_ResetCamera(renderer);
+	update_camera(renderer, &camera, NULL, initial, 0.4f,
+		0.0f, 0.0f, 64, 64, 1.0f);
+	if (!renderer->camera_initialized ||
+		vec3_distance(renderer->camera_anchor, initial) > 0.0001f ||
+		fabsf(camera_wrap_angle(renderer->camera_yaw - 0.4f)) > 0.0001f ||
+		!vec3_is_finite(camera.eye)) {
+		*failure = "camera initialization did not snap to a finite state";
+		return 0;
+	}
+
+	float reverse_yaw = -0.7f;
+	Vec3 teleport = vec3(40.0f, 2.0f, 3.0f);
+	update_camera(renderer, &camera, NULL, teleport, reverse_yaw,
+		-sinf(reverse_yaw) * 3.0f, -cosf(reverse_yaw) * 3.0f,
+		64, 64, 1.1f);
+	if (vec3_distance(renderer->camera_anchor, teleport) > 0.0001f ||
+		fabsf(camera_wrap_angle(renderer->camera_yaw - reverse_yaw)) > 0.0001f) {
+		*failure = "reverse teleport retained the pre-teleport camera yaw";
+		return 0;
+	}
+
+	Vec3 invalid = vec3(NAN, 2.0f, 3.0f);
+	update_camera(renderer, &camera, NULL, invalid, reverse_yaw,
+		0.0f, 0.0f, 64, 64, 1.2f);
+	if (!renderer->camera_initialized ||
+		!vec3_is_finite(renderer->camera_anchor) || !vec3_is_finite(camera.eye)) {
+		*failure = "invalid camera position poisoned persistent state";
+		return 0;
+	}
+	Vec3 recovered = vec3_add(teleport, vec3(1.0f, 0.0f, 0.0f));
+	update_camera(renderer, &camera, NULL, recovered, reverse_yaw,
+		0.0f, 0.0f, 64, 64, 1.3f);
+	if (!vec3_is_finite(renderer->camera_anchor) || !vec3_is_finite(camera.eye)) {
+		*failure = "camera did not recover from an invalid position";
+		return 0;
+	}
+
+	Renderer_ResetCamera(renderer);
+	update_camera(renderer, &camera, NULL, invalid, 0.4f,
+		0.0f, 0.0f, 64, 64, 1.4f);
+	if (renderer->camera_initialized || !vec3_is_finite(camera.eye)) {
+		*failure = "initial invalid position initialized camera history";
+		return 0;
+	}
+	update_camera(renderer, &camera, NULL, initial, 0.4f,
+		0.0f, 0.0f, 64, 64, 1.5f);
+	if (!renderer->camera_initialized ||
+		vec3_distance(renderer->camera_anchor, initial) > 0.0001f) {
+		*failure = "camera did not reseed from the first valid position";
+		return 0;
+	}
+
+	update_camera(renderer, &camera, NULL, initial, 0.4f,
+		0.0f, 0.0f, 64, 64, 2.0f);
+	update_camera(renderer, &camera, NULL, initial, 0.4f,
+		0.0f, 0.0f, 64, 64, NAN);
+	if (renderer->have_previous_elapsed) {
+		*failure = "invalid frame timestamp entered camera history";
+		return 0;
+	}
+	update_camera(renderer, &camera, NULL, initial, 0.4f,
+		0.0f, 0.0f, 64, 64, 3.0f);
+	Vec3 next_position = vec3_add(initial, vec3(1.0f, 0.0f, 0.0f));
+	update_camera(renderer, &camera, NULL, next_position, 0.4f,
+		0.0f, 0.0f, 64, 64, 3.01f);
+	float expected_blend = 1.0f - expf(-0.1f);
+	if (!renderer->have_previous_elapsed ||
+		fabsf(renderer->previous_elapsed_seconds - 3.01f) > 0.0001f ||
+		fabsf(renderer->camera_anchor.x -
+			(initial.x + expected_blend)) > 0.0001f) {
+		*failure = "camera frame delta did not recover after invalid time";
+		return 0;
+	}
+
+	GmVec3 vertices[3] = {
+		{ -100.0f, -100.0f, 80.0f },
+		{ 0.0f, 100.0f, 80.0f },
+		{ 100.0f, -100.0f, 80.0f },
+	};
+	GmSurfMeshFace face;
+	memset(&face, 0, sizeof(face));
+	face.normal = (GmVec3){ 0.0f, 0.0f, -1.0f };
+	face.vertex[0] = 0; face.vertex[1] = 1; face.vertex[2] = 2;
+	GmSurfMesh mesh;
+	memset(&mesh, 0, sizeof(mesh));
+	mesh.vertices = vertices;
+	mesh.vertex_count = 3;
+	mesh.faces = &face;
+	mesh.face_count = 1;
+	TmnfTrack track;
+	memset(&track, 0, sizeof(track));
+	track.meshes = &mesh;
+	track.mesh_count = 1;
+
+	Renderer_ResetCamera(renderer);
+	Vec3 close_anchor = vec3(0.0f, 1.0f, 79.9f);
+	Vec3 close_desired = vec3(0.0f, 1.0f, 82.0f);
+	Vec3 hit_eye = smooth_camera_obstruction(
+		renderer, &track, close_anchor, close_desired, 1.0f / 60.0f);
+	float hit_scale = renderer->camera_boom_scale;
+	if (!(hit_scale > 0.0f && hit_scale < 1.0f) ||
+		!(hit_eye.z > close_anchor.z && hit_eye.z < 80.0f)) {
+		*failure = "stateful camera obstruction crossed the wall";
+		return 0;
+	}
+	Vec3 clear_anchor = vec3(0.0f, 1.0f, 78.0f);
+	Vec3 clear_desired = vec3(0.0f, 4.0f, 70.0f);
+	Vec3 release_eye = smooth_camera_obstruction(
+		renderer, &track, clear_anchor, clear_desired, 1.0f / 60.0f);
+	if (!(renderer->camera_boom_scale > hit_scale &&
+		renderer->camera_boom_scale < 1.0f) ||
+		vec3_distance(release_eye, clear_desired) < 0.0001f) {
+		*failure = "camera obstruction release snapped to the full boom";
+		return 0;
+	}
+	for (int i = 0; i < 120; ++i) {
+		smooth_camera_obstruction(
+			renderer, &track, clear_anchor, clear_desired, 1.0f / 60.0f);
+	}
+	if (fabsf(renderer->camera_boom_scale - 1.0f) > 0.001f) {
+		*failure = "camera obstruction boom did not finish releasing";
+		return 0;
+	}
+
+	Renderer_ResetCamera(renderer);
+	return 1;
+}
+
 int Renderer_RunSelfTest(char *error_buffer, size_t error_buffer_size)
 {
 	char create_error[256] = { 0 };
@@ -1658,6 +1915,29 @@ int Renderer_RunSelfTest(char *error_buffer, size_t error_buffer_size)
 			failure = "degenerate triangle changed the target";
 	}
 	if (failure == NULL) {
+		const float degrees = RENDER_PI / 180.0f;
+		float stepped = camera_lerp_angle(
+			179.0f * degrees, -179.0f * degrees, 0.5f);
+		float step = camera_wrap_angle(stepped - 179.0f * degrees);
+		if (fabsf(step - degrees) > 0.0001f)
+			failure = "camera yaw crossed the long way around the angle boundary";
+	}
+	if (failure == NULL) {
+		float stopped = camera_desired_yaw(0.2f, 1.4f, 0.0f, 0.0f, 1.0f);
+		float moving = camera_desired_yaw(0.2f, 1.4f, 3.0f, 3.0f, 1.0f);
+		float reversing = camera_desired_yaw(0.2f, 2.8f, 3.0f, -3.0f, -0.3f);
+		if (fabsf(stopped - 0.2f) > 0.0001f ||
+			fabsf(moving - 1.4f) > 0.0001f)
+			failure = "camera speed fallback selected the wrong yaw";
+		if (failure == NULL && fabsf(reversing + 0.3f) > 0.0001f)
+			failure = "reverse motion swung the camera yaw";
+	}
+	if (failure == NULL) {
+		if (camera_wrap_angle(NAN) != 0.0f ||
+			fabsf(fabsf(camera_wrap_angle(5.0f * RENDER_PI)) - RENDER_PI) > 0.0001f)
+			failure = "camera yaw was not finite and bounded";
+	}
+	if (failure == NULL) {
 		float close_distance = camera_obstruction_distance(0.10f);
 		float far_distance = camera_obstruction_distance(10.0f);
 		if (!(close_distance > 0.0f && close_distance < 0.10f) ||
@@ -1716,6 +1996,17 @@ int Renderer_RunSelfTest(char *error_buffer, size_t error_buffer_size)
 		uint32_t expected = blend_color(0, near_color, 128);
 		if (renderer->pixels[shared_sample] != expected)
 			failure = "shared transparent edge was blended more than once";
+	}
+	if (failure == NULL)
+		(void)camera_state_self_test(renderer, &failure);
+	if (failure == NULL) {
+		renderer->camera_initialized = 1;
+		renderer->have_previous_elapsed = 1;
+		renderer->camera_boom_scale = 0.25f;
+		Renderer_ResetCamera(renderer);
+		if (renderer->camera_initialized || renderer->have_previous_elapsed ||
+			renderer->camera_boom_scale != 1.0f)
+			failure = "camera reset retained stale smoothing state";
 	}
 
 	Renderer_Destroy(renderer);
