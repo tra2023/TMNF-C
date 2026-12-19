@@ -1,30 +1,13 @@
-# Build products and dependency checkouts.
+# Build products.
 /build
 /build-*/
 /third_party
-__pycache__/
-*.pyc
-*.log
-**/bin/
-**/obj/
 
 # Local data and preserved research history are never public source.
 /local
 /analysis
 /research
 /artifacts
-/oracle/wineprefix*
-/oracle/game
-/oracle/tracks
-/oracle/vehicles
-/oracle/routes
-/oracle/results
-/oracle/traces
-/oracle/replays
-/oracle/ghosts
-/oracle/tracer/build
-/viewer/assets
-/viewer/scenes
 *.tmnftrack
 *.tmnfvehicle
 *.tmnfroute

@@ -1,2 +1,1 @@
-# Preserve upstream license text verbatim.
-viewer/fonts/LICENSE-ibm-plex.txt -text -whitespace
+# No custom Git attributes are required for the engine sources.

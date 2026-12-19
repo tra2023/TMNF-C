@@ -13,7 +13,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 # the vector code that pays off is written with intrinsics in gm.h.
 # libm and pthreads exist only on POSIX. MinGW reports GNU and keeps the
 # GCC warning/FP flags below; MSVC uses /fp:precise (no FP contraction,
-# the default) instead. bench_tick's --wrap interposition is ELF-only.
+# the default) instead.
 if(UNIX)
 	set(TMNF_MATH_LIB m)
 	set(TMNF_THREAD_LIB pthread)
@@ -46,65 +46,7 @@ endif()
 file(GLOB PHYSICS_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/*.c")
 add_library(tmnf_physics STATIC ${PHYSICS_SOURCES})
 target_include_directories(tmnf_physics PUBLIC "${CMAKE_SOURCE_DIR}/src")
-
-add_library(
-	tmnf_physics_shared SHARED
-	${PHYSICS_SOURCES}
-	"${CMAKE_SOURCE_DIR}/python/tmnf_env_ffi.c")
-set_target_properties(tmnf_physics_shared PROPERTIES OUTPUT_NAME tmnf_physics)
-target_include_directories(
-	tmnf_physics_shared
-	PUBLIC "${CMAKE_SOURCE_DIR}/src" "${CMAKE_SOURCE_DIR}/python")
-target_link_libraries(tmnf_physics_shared PRIVATE ${TMNF_MATH_LIB} ${TMNF_THREAD_LIB})
-
-# Python/RL uses the shared library. In release builds, let the compiler
-# inline across its translation units instead of routing internal physics
-# calls through interposable ELF symbols. Keep the static library unchanged
-# so --wrap profiling and incremental native test links remain inexpensive.
-option(TMNF_SHARED_LTO "Optimize the release CPU shared library at link time" ON)
-if(TMNF_SHARED_LTO)
-	include(CheckIPOSupported)
-	check_ipo_supported(RESULT TMNF_C_IPO_SUPPORTED OUTPUT TMNF_C_IPO_ERROR LANGUAGES C)
-	if(TMNF_C_IPO_SUPPORTED)
-		set_property(TARGET tmnf_physics_shared PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
-		include(CheckCCompilerFlag)
-		check_c_compiler_flag("-fno-semantic-interposition" TMNF_NO_INTERPOSITION_SUPPORTED)
-		if(TMNF_NO_INTERPOSITION_SUPPORTED)
-			target_compile_options(tmnf_physics_shared PRIVATE
-				$<$<CONFIG:Release>:-fno-semantic-interposition>)
-		endif()
-	else()
-		message(STATUS "CPU shared-library LTO unavailable: ${TMNF_C_IPO_ERROR}")
-	endif()
-endif()
-
-# Loads saved libraries for interleaved, engine-only comparisons.
-add_executable(bench_physics EXCLUDE_FROM_ALL "${CMAKE_SOURCE_DIR}/tools/bench_physics.c")
-target_include_directories(bench_physics PRIVATE "${CMAKE_SOURCE_DIR}/src")
-target_link_libraries(bench_physics PRIVATE ${CMAKE_DL_LIBS} ${TMNF_MATH_LIB})
-if(WIN32)
-	target_link_libraries(bench_physics PRIVATE psapi)
-endif()
-
-# The cost profiler interposes on hot functions with --wrap (ELF only).
-add_executable(bench_tick EXCLUDE_FROM_ALL "${CMAKE_SOURCE_DIR}/tools/bench_tick.c")
-target_link_libraries(bench_tick tmnf_physics ${TMNF_MATH_LIB} ${TMNF_THREAD_LIB})
-target_compile_options(bench_tick PRIVATE -O3 -DNDEBUG)
-if(UNIX AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
-foreach(wrapped
-	CHmsZoneDynamic_PhysicsStep2
-	CHmsCollisionManager_SZone_PrepareCollisions
-	CHmsCollisionManager_SZone_DetectCollisionsCorpus
-	CHmsZoneDynamic_ComputeCollisionResponse
-	TmnfRace_Step)
-	target_link_options(bench_tick PRIVATE "-Wl,--wrap=${wrapped}")
-endforeach()
-endif()
-
-add_executable(
-	export_viewer_scene
-	"${CMAKE_SOURCE_DIR}/tools/export_viewer_scene.c")
-target_link_libraries(export_viewer_scene tmnf_physics ${TMNF_MATH_LIB})
+target_link_libraries(tmnf_physics PUBLIC ${TMNF_MATH_LIB} ${TMNF_THREAD_LIB})
 
 # CUDA backend. The physics .c files are compiled a second time
 # as CUDA C++ through the stubs in src/cuda/dev/, so the GPU runs the same
@@ -118,9 +60,6 @@ if(TMNF_CUDA)
 	if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR CMAKE_CUDA_ARCHITECTURES STREQUAL "")
 		set(CMAKE_CUDA_ARCHITECTURES 120)
 	endif()
-	add_executable(bench_physics_cuda EXCLUDE_FROM_ALL tools/bench_physics_cuda.cu)
-	target_include_directories(bench_physics_cuda PRIVATE src src/cuda)
-	target_link_libraries(bench_physics_cuda PRIVATE ${CMAKE_DL_LIBS})
 	file(GLOB TMNF_CUDA_DEVICE_STUBS CONFIGURE_DEPENDS
 		"${CMAKE_SOURCE_DIR}/src/cuda/dev/*.cu")
 	add_library(tmnf_cuda STATIC
@@ -165,87 +104,5 @@ if(TMNF_CUDA)
 		string(APPEND CMAKE_CUDA_FLAGS
 			" -Xnvlink -maxrregcount=${TMNF_CUDA_MAXRREG}")
 	endif()
-	target_link_libraries(tmnf_cuda PUBLIC tmnf_physics)
-	# Every CUDA process reserves TMNF_CUDA_STACK_BYTES of local memory for
-	# every thread the card can hold (measured 3.9 GB at 16 KB); more than
-	# three at once exhaust the card, whatever -j ctest runs with. Tests
-	# labelled cuda take one of these slots (tests/CMakeLists.txt).
-	if(NOT DEFINED TMNF_CUDA_TEST_SLOTS)
-		set(TMNF_CUDA_TEST_SLOTS 3)
-	endif()
-	file(WRITE "${CMAKE_BINARY_DIR}/ctest_resources.json"
-		"{\"version\":{\"major\":1,\"minor\":0},\"local\":[{\"gpu\":"
-		"[{\"id\":\"0\",\"slots\":${TMNF_CUDA_TEST_SLOTS}}]}]}\n")
-	set(CTEST_RESOURCE_SPEC_FILE "${CMAKE_BINARY_DIR}/ctest_resources.json")
-
-	add_executable(cuda_libm_hardcases
-		"${CMAKE_SOURCE_DIR}/tools/cuda_libm_hardcases.cu")
-	target_include_directories(cuda_libm_hardcases PRIVATE
-		"${CMAKE_SOURCE_DIR}/src")
-	target_compile_options(cuda_libm_hardcases PRIVATE
-		${TMNF_CUDA_EXACT_FLAGS})
-	if(WIN32)
-		target_compile_options(cuda_libm_hardcases PRIVATE
-			$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/openmp>)
-	else()
-		target_compile_options(cuda_libm_hardcases PRIVATE
-			$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fopenmp>)
-		target_link_libraries(cuda_libm_hardcases PRIVATE gomp)
-	endif()
-
-	add_executable(bench_cuda EXCLUDE_FROM_ALL
-		"${CMAKE_SOURCE_DIR}/tools/bench_cuda.cu")
-	target_link_libraries(bench_cuda PRIVATE tmnf_cuda ${TMNF_MATH_LIB})
-
-	# Python binding of the CUDA env (tmnf_rl.cuda_env): the CPU FFI plus
-	# tmnf_cuda_env_ffi.c over the device-resident step, in one shared object
-	# so a trainer loads one library for its CUDA training env and its CPU
-	# evaluation env. The host physics comes from tmnf_cuda's own objects
-	# (nvcc's host pass of each include stub defines that source's
-	# functions, position independent); the sources without a device stub
-	# are compiled here as PIC, since the static tmnf_physics is not.
-	set(TMNF_CUDA_HOST_ONLY_SOURCES)
-	foreach(source ${PHYSICS_SOURCES})
-		get_filename_component(stem "${source}" NAME_WE)
-		if(NOT EXISTS "${CMAKE_SOURCE_DIR}/src/cuda/dev/${stem}.cu")
-			list(APPEND TMNF_CUDA_HOST_ONLY_SOURCES "${source}")
-		endif()
-	endforeach()
-	add_library(
-		tmnf_cuda_shared SHARED
-		${TMNF_CUDA_HOST_ONLY_SOURCES}
-		"${CMAKE_SOURCE_DIR}/python/tmnf_env_ffi.c"
-		"${CMAKE_SOURCE_DIR}/python/tmnf_cuda_env_ffi.c")
-	set_target_properties(tmnf_cuda_shared PROPERTIES OUTPUT_NAME tmnf_cuda)
-	target_include_directories(
-		tmnf_cuda_shared
-		PUBLIC "${CMAKE_SOURCE_DIR}/src" "${CMAKE_SOURCE_DIR}/src/cuda"
-		"${CMAKE_SOURCE_DIR}/python")
-	target_link_libraries(tmnf_cuda_shared PRIVATE tmnf_cuda ${TMNF_MATH_LIB} ${TMNF_THREAD_LIB})
-endif()
-
-# No game data or executable is required for the default source build.
-set(TMNF_GAME_MASK "" CACHE FILEPATH "Locally generated 16384-byte physics mask")
-find_package(Python3 COMPONENTS Interpreter REQUIRED)
-if(TMNF_GAME_MASK)
-    execute_process(COMMAND "${Python3_EXECUTABLE}"
-        "${CMAKE_SOURCE_DIR}/tools/prepare_game_mask.py" header
-        "${TMNF_GAME_MASK}" "${CMAKE_BINARY_DIR}/generated/tmnf_local_game_mask.h"
-        RESULT_VARIABLE mask_result)
-    if(NOT mask_result EQUAL 0)
-        message(FATAL_ERROR "Invalid local game mask")
-    endif()
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${TMNF_GAME_MASK}")
-    foreach(target tmnf_physics tmnf_physics_shared tmnf_cuda tmnf_cuda_shared)
-        if(TARGET ${target})
-            target_include_directories(${target} PRIVATE "${CMAKE_BINARY_DIR}/generated")
-            target_compile_definitions(${target} PRIVATE TMNF_LOCAL_GAME_MASK=1)
-        endif()
-    endforeach()
-else()
-    message(STATUS "Source-only build: game simulation requires TMNF_GAME_MASK (docs/LOCAL_ASSETS.md)")
-endif()
-include(CTest)
-if(BUILD_TESTING)
-    add_subdirectory(tests)
+	target_link_libraries(tmnf_cuda PUBLIC tmnf_physics ${TMNF_MATH_LIB})
 endif()
