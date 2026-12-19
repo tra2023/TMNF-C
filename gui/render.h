@@ -22,6 +22,10 @@ void Renderer_DrawFrame(
 	Renderer *renderer, const TmnfTrack *track, const TmnfWorld *world,
 	float elapsed_seconds);
 void Renderer_Present(Renderer *renderer, HDC target_dc);
+void Renderer_ResetCamera(Renderer *renderer);
+
+/* Runs headless checks for clipping, depth testing, and rasterizer limits. */
+int Renderer_RunSelfTest(char *error_buffer, size_t error_buffer_size);
 
 #ifdef __cplusplus
 }

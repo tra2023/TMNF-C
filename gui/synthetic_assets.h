@@ -24,6 +24,44 @@ enum {
 };
 
 typedef struct {
+	int floor_grid_cells;
+	float floor_cell_size;
+	float arena_half_extent;
+	float wall_outer_extent;
+	float wall_height;
+	float start_pad_half_x;
+	float start_pad_half_z;
+	float start_pad_center_z;
+	float start_pad_y;
+	float ramp_inner_x;
+	float ramp_outer_x;
+	float ramp_z0;
+	float ramp_z1;
+	float ramp_height;
+	float marker_positions[4][2];
+	float marker_half_extent;
+	float marker_height;
+	float spawn_y;
+	float spawn_z;
+} SyntheticTrackLayout;
+
+typedef struct {
+	float wheel_radius;
+	float suspension_rest;
+	float wheel_x[4];
+	float wheel_z[4];
+	float body_center_x[4];
+	float body_center_y;
+	float body_center_z[4];
+	float body_radius_x;
+	float body_radius_y;
+	float body_radius_z;
+	float collision_root_half_x;
+	float collision_root_half_y;
+	float collision_root_half_z;
+} SyntheticVehicleMetrics;
+
+typedef struct {
 	char directory[SYNTHETIC_ASSET_PATH_CAPACITY];
 	char track_path[SYNTHETIC_ASSET_PATH_CAPACITY];
 	char vehicle_path[SYNTHETIC_ASSET_PATH_CAPACITY];
@@ -35,6 +73,10 @@ typedef struct {
  * diagnostic in error_buffer. */
 int SyntheticAssets_Ensure(
 	SyntheticAssets *assets, char *error_buffer, size_t error_buffer_size);
+
+/* Shared dimensions keep render-only geometry aligned with generated assets. */
+const SyntheticTrackLayout *SyntheticAssets_GetTrackLayout(void);
+const SyntheticVehicleMetrics *SyntheticAssets_GetVehicleMetrics(void);
 
 /* Initial car spawn transform on the start pad, facing +Z. */
 void SyntheticAssets_GetSpawnIso(GmIso4 *iso);

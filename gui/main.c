@@ -376,6 +376,11 @@ static int run_gui(void)
 		return 1;
 	}
 
+	HANDLE frame_timer = CreateWaitableTimerExA(NULL, NULL,
+		CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+	/* A NULL timer selects the Sleep(0) compatibility path below. This
+	 * preserves frame pacing on older systems instead of falling back to a
+	 * classic timer with the default ~15.6 ms resolution. */
 	LARGE_INTEGER frequency;
 	QueryPerformanceFrequency(&frequency);
 	LARGE_INTEGER last_time;
@@ -423,6 +428,7 @@ static int run_gui(void)
 				gui.reset_held = 0;
 			} else if (!gui.reset_held) {
 				World_Respawn(world, &spawn);
+				Renderer_ResetCamera(gui.renderer);
 				gui.reset_held = 1;
 			}
 			TMNFRaceInputs input;
@@ -449,9 +455,33 @@ static int run_gui(void)
 			next_render.QuadPart =
 				render_now.QuadPart + frequency.QuadPart / 60;
 		}
-		Sleep(1);
+		LARGE_INTEGER wait_now;
+		QueryPerformanceCounter(&wait_now);
+		if (wait_now.QuadPart < next_render.QuadPart && frame_timer == NULL) {
+			Sleep(0);
+		} else if (wait_now.QuadPart < next_render.QuadPart) {
+			LONGLONG remaining = next_render.QuadPart - wait_now.QuadPart;
+			LARGE_INTEGER due;
+			due.QuadPart = -(remaining * 10000000LL) / frequency.QuadPart;
+			if (due.QuadPart == 0)
+				due.QuadPart = -1;
+			BOOL armed = SetWaitableTimerEx(
+				frame_timer, &due, 0, NULL, NULL, NULL, 0);
+			if (!armed)
+				armed = SetWaitableTimer(frame_timer, &due, 0, NULL, NULL, FALSE);
+			if (armed) {
+				DWORD wait_result = MsgWaitForMultipleObjects(
+					1, &frame_timer, FALSE, INFINITE, QS_ALLINPUT);
+				if (wait_result == WAIT_FAILED)
+					Sleep(0);
+			} else {
+				Sleep(0);
+			}
+		}
 	}
 
+	if (frame_timer != NULL)
+		CloseHandle(frame_timer);
 	Renderer_Destroy(gui.renderer);
 	gui.renderer = NULL;
 	if (IsWindow(window))
@@ -465,5 +495,11 @@ int main(int argc, char **argv)
 {
 	if (argc > 1 && strcmp(argv[1], "--self-test") == 0)
 		return run_self_test();
+	if (argc > 1 && strcmp(argv[1], "--render-self-test") == 0) {
+		char error[256] = { 0 };
+		int ok = Renderer_RunSelfTest(error, sizeof(error));
+		fprintf(ok ? stdout : stderr, "render-self-test: %s\n", error);
+		return ok ? 0 : 1;
+	}
 	return run_gui();
 }

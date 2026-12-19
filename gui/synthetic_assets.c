@@ -506,14 +506,17 @@ static void geometry_add_ramp(
 
 static void build_synthetic_track_geometry(TrackGeometry *geometry)
 {
+	const SyntheticTrackLayout *layout = SyntheticAssets_GetTrackLayout();
 	memset(geometry, 0, sizeof(*geometry));
 	/* Subdivided floor (8 x 8 cells, 20 m each). */
-	for (int gx = 0; gx < 8; ++gx) {
-		float x0 = -80.0f + (float)gx * 20.0f;
-		float x1 = x0 + 20.0f;
-		for (int gz = 0; gz < 8; ++gz) {
-			float z0 = -80.0f + (float)gz * 20.0f;
-			float z1 = z0 + 20.0f;
+	for (int gx = 0; gx < layout->floor_grid_cells; ++gx) {
+		float x0 = -layout->arena_half_extent +
+			(float)gx * layout->floor_cell_size;
+		float x1 = x0 + layout->floor_cell_size;
+		for (int gz = 0; gz < layout->floor_grid_cells; ++gz) {
+			float z0 = -layout->arena_half_extent +
+				(float)gz * layout->floor_cell_size;
+			float z1 = z0 + layout->floor_cell_size;
 			GmVec3 a = { x0, 0.0f, z0 };
 			GmVec3 b = { x0, 0.0f, z1 };
 			GmVec3 c = { x1, 0.0f, z1 };
@@ -523,39 +526,56 @@ static void build_synthetic_track_geometry(TrackGeometry *geometry)
 	}
 	/* Start pad, a hair above the floor to avoid z-fighting. */
 	{
-		float y = 0.01f;
-		GmVec3 a = { -4.0f, y, -59.0f };
-		GmVec3 b = { -4.0f, y, -51.0f };
-		GmVec3 c = { 4.0f, y, -51.0f };
-		GmVec3 d = { 4.0f, y, -59.0f };
+		float y = layout->start_pad_y;
+		float x0 = -layout->start_pad_half_x;
+		float x1 = layout->start_pad_half_x;
+		float z0 = layout->start_pad_center_z - layout->start_pad_half_z;
+		float z1 = layout->start_pad_center_z + layout->start_pad_half_z;
+		GmVec3 a = { x0, y, z0 };
+		GmVec3 b = { x0, y, z1 };
+		GmVec3 c = { x1, y, z1 };
+		GmVec3 d = { x1, y, z0 };
 		geometry_add_quad(geometry, a, b, c, d, SYNTHETIC_MAT_START_PAD);
 	}
 	/* Four boundary walls, solid boxes just outside the arena. */
-	geometry_add_box(geometry, -82.0f, -80.0f, 0.0f, 4.0f, -82.0f, 82.0f,
+	geometry_add_box(geometry,
+		-layout->wall_outer_extent, -layout->arena_half_extent,
+		0.0f, layout->wall_height,
+		-layout->wall_outer_extent, layout->wall_outer_extent,
 		SYNTHETIC_MAT_WALL);
-	geometry_add_box(geometry, 80.0f, 82.0f, 0.0f, 4.0f, -82.0f, 82.0f,
+	geometry_add_box(geometry,
+		layout->arena_half_extent, layout->wall_outer_extent,
+		0.0f, layout->wall_height,
+		-layout->wall_outer_extent, layout->wall_outer_extent,
 		SYNTHETIC_MAT_WALL);
-	geometry_add_box(geometry, -82.0f, 82.0f, 0.0f, 4.0f, 80.0f, 82.0f,
+	geometry_add_box(geometry,
+		-layout->wall_outer_extent, layout->wall_outer_extent,
+		0.0f, layout->wall_height,
+		layout->arena_half_extent, layout->wall_outer_extent,
 		SYNTHETIC_MAT_WALL);
-	geometry_add_box(geometry, -82.0f, 82.0f, 0.0f, 4.0f, -82.0f, -80.0f,
+	geometry_add_box(geometry,
+		-layout->wall_outer_extent, layout->wall_outer_extent,
+		0.0f, layout->wall_height,
+		-layout->wall_outer_extent, -layout->arena_half_extent,
 		SYNTHETIC_MAT_WALL);
 	/* Two ramps ahead of the spawn. */
-	geometry_add_ramp(geometry, -31.0f, -19.0f, 5.0f, 25.0f, 4.0f,
+	geometry_add_ramp(geometry,
+		-layout->ramp_outer_x, -layout->ramp_inner_x,
+		layout->ramp_z0, layout->ramp_z1, layout->ramp_height,
 		SYNTHETIC_MAT_RAMP);
-	geometry_add_ramp(geometry, 19.0f, 31.0f, 5.0f, 25.0f, 4.0f,
+	geometry_add_ramp(geometry,
+		layout->ramp_inner_x, layout->ramp_outer_x,
+		layout->ramp_z0, layout->ramp_z1, layout->ramp_height,
 		SYNTHETIC_MAT_RAMP);
 	/* Marker pillars. */
-	static const float MARKERS[4][2] = {
-		{ -60.0f, -60.0f },
-		{ 60.0f, -60.0f },
-		{ -60.0f, 60.0f },
-		{ 60.0f, 60.0f },
-	};
 	for (uint32_t i = 0; i < 4; ++i) {
-		float x = MARKERS[i][0];
-		float z = MARKERS[i][1];
-		geometry_add_box(geometry, x - 1.5f, x + 1.5f, 0.0f, 3.0f,
-			z - 1.5f, z + 1.5f, SYNTHETIC_MAT_MARKER);
+		float x = layout->marker_positions[i][0];
+		float z = layout->marker_positions[i][1];
+		geometry_add_box(geometry,
+			x - layout->marker_half_extent, x + layout->marker_half_extent,
+			0.0f, layout->marker_height,
+			z - layout->marker_half_extent, z + layout->marker_half_extent,
+			SYNTHETIC_MAT_MARKER);
 	}
 }
 
@@ -908,10 +928,13 @@ static void build_wheel_block(
 static int build_vehicle_blob(
 	Buffer *out, const uint8_t track_sha256[32])
 {
-	const float spawn_y = 0.66f;
-	const float spawn_z = -55.0f;
-	const float wheel_radius = 0.35f;
-	const float suspension_rest = 0.30f;
+	const SyntheticTrackLayout *track_layout = SyntheticAssets_GetTrackLayout();
+	const SyntheticVehicleMetrics *vehicle_metrics =
+		SyntheticAssets_GetVehicleMetrics();
+	const float spawn_y = track_layout->spawn_y;
+	const float spawn_z = track_layout->spawn_z;
+	const float wheel_radius = vehicle_metrics->wheel_radius;
+	const float suspension_rest = vehicle_metrics->suspension_rest;
 	const float inv_ix = 1.0f / 1800.0f;
 	const float inv_iy = 1.0f / 2000.0f;
 	const float inv_iz = 1.0f / 600.0f;
@@ -1138,11 +1161,10 @@ static int build_vehicle_blob(
 	if (!buffer_append_zero(out, 4 * WHEEL_SIZE))
 		return 0;
 	uint8_t *wheels = out->data + wheels_off;
-	static const float WHEEL_X[4] = { -0.75f, 0.75f, -0.75f, 0.75f };
-	static const float WHEEL_Z[4] = { 1.25f, 1.25f, -1.25f, -1.25f };
 	for (uint32_t i = 0; i < 4; ++i) {
 		build_wheel_block(wheels + (size_t)i * WHEEL_SIZE, i,
-			WHEEL_X[i], WHEEL_Z[i], wheel_radius, suspension_rest);
+			vehicle_metrics->wheel_x[i], vehicle_metrics->wheel_z[i],
+			wheel_radius, suspension_rest);
 	}
 
 	/* dyna */
@@ -1253,7 +1275,10 @@ static int build_vehicle_blob(
 		root[35] = 0;
 		/* box */
 		put_vec3(root + 36, 0.0f, 0.0f, 0.0f);
-		put_vec3(root + 48, 1.0f, 0.8f, 2.0f);
+		put_vec3(root + 48,
+			vehicle_metrics->collision_root_half_x,
+			vehicle_metrics->collision_root_half_y,
+			vehicle_metrics->collision_root_half_z);
 		put_identity_iso(root + 60);
 	}
 
@@ -1274,18 +1299,18 @@ static int build_vehicle_blob(
 		float cx, cy, cz;
 		float rx, ry, rz;
 		if (is_wheel) {
-			cx = WHEEL_X[i];
+			cx = vehicle_metrics->wheel_x[i];
 			cy = -suspension_rest;
-			cz = WHEEL_Z[i];
+			cz = vehicle_metrics->wheel_z[i];
 			rx = ry = rz = wheel_radius;
 		} else {
 			uint32_t body = i - 4;
-			cx = (body == 0 || body == 2) ? -0.52f : 0.52f;
-			cy = 0.05f;
-			cz = (body < 2) ? 0.85f : -0.85f;
-			rx = 0.45f;
-			ry = 0.28f;
-			rz = 0.70f;
+			cx = vehicle_metrics->body_center_x[body];
+			cy = vehicle_metrics->body_center_y;
+			cz = vehicle_metrics->body_center_z[body];
+			rx = vehicle_metrics->body_radius_x;
+			ry = vehicle_metrics->body_radius_y;
+			rz = vehicle_metrics->body_radius_z;
 		}
 		put_vec3(child + 36, cx, cy, cz);
 		put_vec3(child + 48, rx, ry, rz);
@@ -1476,15 +1501,67 @@ static int build_vehicle_blob(
 
 /* ---- public API -------------------------------------------------------- */
 
+const SyntheticTrackLayout *SyntheticAssets_GetTrackLayout(void)
+{
+	static const SyntheticTrackLayout layout = {
+		.floor_grid_cells = 8,
+		.floor_cell_size = 20.0f,
+		.arena_half_extent = 80.0f,
+		.wall_outer_extent = 82.0f,
+		.wall_height = 4.0f,
+		.start_pad_half_x = 4.0f,
+		.start_pad_half_z = 4.0f,
+		.start_pad_center_z = -55.0f,
+		.start_pad_y = 0.01f,
+		.ramp_inner_x = 19.0f,
+		.ramp_outer_x = 31.0f,
+		.ramp_z0 = 5.0f,
+		.ramp_z1 = 25.0f,
+		.ramp_height = 4.0f,
+		.marker_positions = {
+			{ -60.0f, -60.0f },
+			{ 60.0f, -60.0f },
+			{ -60.0f, 60.0f },
+			{ 60.0f, 60.0f },
+		},
+		.marker_half_extent = 1.5f,
+		.marker_height = 3.0f,
+		.spawn_y = 0.66f,
+		.spawn_z = -55.0f,
+	};
+	return &layout;
+}
+
+const SyntheticVehicleMetrics *SyntheticAssets_GetVehicleMetrics(void)
+{
+	static const SyntheticVehicleMetrics metrics = {
+		.wheel_radius = 0.35f,
+		.suspension_rest = 0.30f,
+		.wheel_x = { -0.75f, 0.75f, -0.75f, 0.75f },
+		.wheel_z = { 1.25f, 1.25f, -1.25f, -1.25f },
+		.body_center_x = { -0.52f, 0.52f, -0.52f, 0.52f },
+		.body_center_y = 0.05f,
+		.body_center_z = { 0.85f, 0.85f, -0.85f, -0.85f },
+		.body_radius_x = 0.45f,
+		.body_radius_y = 0.28f,
+		.body_radius_z = 0.70f,
+		.collision_root_half_x = 1.0f,
+		.collision_root_half_y = 0.8f,
+		.collision_root_half_z = 2.0f,
+	};
+	return &metrics;
+}
+
 void SyntheticAssets_GetSpawnIso(GmIso4 *iso)
 {
+	const SyntheticTrackLayout *layout = SyntheticAssets_GetTrackLayout();
 	memset(iso, 0, sizeof(*iso));
 	iso->m[0] = 1.0f;
 	iso->m[4] = 1.0f;
 	iso->m[8] = 1.0f;
 	iso->t[0] = 0.0f;
-	iso->t[1] = 0.66f;
-	iso->t[2] = -55.0f;
+	iso->t[1] = layout->spawn_y;
+	iso->t[2] = layout->spawn_z;
 }
 
 static int resolve_asset_directory(
