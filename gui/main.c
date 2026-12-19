@@ -6,7 +6,10 @@
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <commdlg.h>
+#include <shellapi.h>
 
+#include "gbx_map.h"
 #include "physics.h"
 #include "render.h"
 #include "synthetic_assets.h"
@@ -235,6 +238,125 @@ static int run_self_test(void)
 	return ok ? 0 : 1;
 }
 
+/* ---- map session ------------------------------------------------------- */
+
+typedef struct {
+	SyntheticAssets assets;
+	TmnfTrack *track;
+	TmnfWorld *world;
+	GmIso4 spawn;
+	int synthetic_scene;
+	char map_name[192];
+} GameSession;
+
+static void set_window_title(HWND window, const GameSession *session)
+{
+	char title[320];
+	snprintf(title, sizeof(title), "TMNF-C Synthetic Drive - %s",
+		session->synthetic_scene ? "Synthetic Arena" : session->map_name);
+	SetWindowTextA(window, title);
+}
+
+static int session_load_map(
+	GameSession *session, const char *path,
+	char *error, size_t error_size)
+{
+	GbxMap map;
+	if (!GbxMap_Load(path, session->assets.directory,
+			session->assets.vehicle_path, &map, error, error_size))
+		return 0;
+	TmnfWorld *new_world = World_Create(map.track, map.vehicle_path);
+	World_Respawn(new_world, &map.spawn);
+	World_Destroy(session->world);
+	TmnfTrack_Unload(session->track);
+	session->world = new_world;
+	session->track = map.track;
+	session->spawn = map.spawn;
+	session->synthetic_scene = 0;
+	snprintf(session->map_name, sizeof(session->map_name), "%s",
+		map.map_name);
+	map.track = NULL;
+	GbxMap_Unload(&map);
+	return 1;
+}
+
+static int session_start_synthetic(GameSession *session)
+{
+	session->track = TmnfTrack_Load(
+		session->assets.track_path, session->assets.track_sha256);
+	session->world = World_Create(
+		session->track, session->assets.vehicle_path);
+	SyntheticAssets_GetSpawnIso(&session->spawn);
+	World_Respawn(session->world, &session->spawn);
+	session->synthetic_scene = 1;
+	snprintf(session->map_name, sizeof(session->map_name), "Synthetic Arena");
+	return 1;
+}
+
+static int session_ensure_map(
+	GameSession *session, const char *map_path,
+	char *error, size_t error_size)
+{
+	GbxMap map;
+	if (!GbxMap_Load(map_path, session->assets.directory,
+			session->assets.vehicle_path, &map, error, error_size))
+		return 0;
+	session->track = map.track;
+	session->world = World_Create(session->track, map.vehicle_path);
+	World_Respawn(session->world, &map.spawn);
+	session->spawn = map.spawn;
+	session->synthetic_scene = 0;
+	snprintf(session->map_name, sizeof(session->map_name), "%s",
+		map.map_name);
+	map.track = NULL;
+	GbxMap_Unload(&map);
+	return 1;
+}
+
+static void session_destroy(GameSession *session)
+{
+	if (session->world != NULL)
+		World_Destroy(session->world);
+	if (session->track != NULL)
+		TmnfTrack_Unload(session->track);
+	session->world = NULL;
+	session->track = NULL;
+}
+
+static int run_map_test(const char *path)
+{
+	GameSession session;
+	memset(&session, 0, sizeof(session));
+	char error[256] = { 0 };
+	if (!SyntheticAssets_Ensure(
+			&session.assets, error, sizeof(error))) {
+		fprintf(stderr, "map-test: %s\n", error);
+		return 1;
+	}
+	if (!session_ensure_map(&session, path, error, sizeof(error))) {
+		fprintf(stderr, "map-test: %s\n", error);
+		return 1;
+	}
+	printf("map: %s faces=%u\n", session.map_name,
+		session.track->meshes[0].face_count);
+	TMNFRaceInputs input;
+	set_inputs(&input, 0, 0, 0, 0);
+	const CHmsStateDyna *state = World_GetPlayerState(session.world);
+	for (int i = 0; i < 100; ++i)
+		step_simulation(session.world, &input);
+	int finite = state_is_finite(state);
+	printf("settled: pos=(%.3f %.3f %.3f) finite=%d\n",
+		state->pos.x, state->pos.y, state->pos.z, finite);
+	set_inputs(&input, 1, 0, 0, 0);
+	for (int i = 0; i < 200; ++i)
+		step_simulation(session.world, &input);
+	finite = finite && state_is_finite(state);
+	printf("throttle: pos=(%.3f %.3f %.3f) finite=%d\n",
+		state->pos.x, state->pos.y, state->pos.z, finite);
+	session_destroy(&session);
+	return finite ? 0 : 1;
+}
+
 /* ---- GUI --------------------------------------------------------------- */
 
 typedef struct {
@@ -242,6 +364,9 @@ typedef struct {
 	int keys[256];
 	int reset_held;
 	int quit;
+	int request_open;
+	int load_requested;
+	char pending_map_path[1024];
 } GuiState;
 
 static void clear_keys(GuiState *gui)
@@ -262,8 +387,21 @@ static LRESULT CALLBACK window_proc(
 			if (gui != NULL)
 				gui->quit = 1;
 			PostQuitMessage(0);
+		} else if (gui != NULL && wparam == 'O' &&
+			(GetKeyState(VK_CONTROL) & 0x8000) != 0) {
+			gui->request_open = 1;
 		}
 		return 0;
+	case WM_DROPFILES: {
+		HDROP drop = (HDROP)wparam;
+		if (gui != NULL) {
+			if (DragQueryFileA(drop, 0, gui->pending_map_path,
+					(DWORD)sizeof(gui->pending_map_path)) > 0)
+				gui->load_requested = 1;
+		}
+		DragFinish(drop);
+		return 0;
+	}
 	case WM_KEYUP:
 		if (gui != NULL && wparam < 256)
 			gui->keys[wparam] = 0;
@@ -301,27 +439,35 @@ static int key_down(const GuiState *gui, int key)
 	return gui->keys[key & 255] != 0;
 }
 
-static int run_gui(void)
+static int run_gui(const char *initial_map)
 {
 	SetProcessDPIAware();
 	/* Detach from the console so a double-click launch does not leave a
 	 * console window (or terminal tab) around while the GUI runs. */
 	FreeConsole();
 
-	SyntheticAssets assets;
+	GameSession session;
+	memset(&session, 0, sizeof(session));
 	char error[256] = { 0 };
-	if (!SyntheticAssets_Ensure(&assets, error, sizeof(error))) {
+	if (!SyntheticAssets_Ensure(
+			&session.assets, error, sizeof(error))) {
 		MessageBoxA(NULL, error, "TMNF-C Synthetic Drive",
 			MB_ICONERROR | MB_OK);
 		return 1;
 	}
-
-	TmnfTrack *track = TmnfTrack_Load(
-		assets.track_path, assets.track_sha256);
-	TmnfWorld *world = World_Create(track, assets.vehicle_path);
-	GmIso4 spawn;
-	SyntheticAssets_GetSpawnIso(&spawn);
-	World_Respawn(world, &spawn);
+	if (initial_map != NULL) {
+		if (!session_ensure_map(&session, initial_map,
+				error, sizeof(error))) {
+			char message[512];
+			snprintf(message, sizeof(message),
+				"Could not load map:\n%s\n\n%s",
+				initial_map, error);
+			MessageBoxA(NULL, message, "TMNF-C Synthetic Drive",
+				MB_ICONERROR | MB_OK);
+		}
+	}
+	if (session.track == NULL)
+		session_start_synthetic(&session);
 
 	HINSTANCE instance = GetModuleHandleA(NULL);
 	WNDCLASSA window_class;
@@ -336,8 +482,7 @@ static int run_gui(void)
 	if (!RegisterClassA(&window_class)) {
 		MessageBoxA(NULL, "RegisterClass failed", "TMNF-C Synthetic Drive",
 			MB_ICONERROR | MB_OK);
-		World_Destroy(world);
-		TmnfTrack_Unload(track);
+		session_destroy(&session);
 		return 1;
 	}
 
@@ -354,11 +499,12 @@ static int run_gui(void)
 	if (window == NULL) {
 		MessageBoxA(NULL, "CreateWindowEx failed", "TMNF-C Synthetic Drive",
 			MB_ICONERROR | MB_OK);
-		World_Destroy(world);
-		TmnfTrack_Unload(track);
+		session_destroy(&session);
 		return 1;
 	}
 	SetWindowLongPtrA(window, GWLP_USERDATA, (LONG_PTR)&gui);
+	DragAcceptFiles(window, TRUE);
+	set_window_title(window, &session);
 	ShowWindow(window, SW_SHOW);
 	SetForegroundWindow(window);
 	UpdateWindow(window);
@@ -371,10 +517,10 @@ static int run_gui(void)
 		MessageBoxA(window, render_error, "TMNF-C Synthetic Drive",
 			MB_ICONERROR | MB_OK);
 		DestroyWindow(window);
-		World_Destroy(world);
-		TmnfTrack_Unload(track);
+		session_destroy(&session);
 		return 1;
 	}
+	Renderer_SetSyntheticScene(gui.renderer, session.synthetic_scene);
 
 	HANDLE frame_timer = CreateWaitableTimerExA(NULL, NULL,
 		CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
@@ -389,8 +535,8 @@ static int run_gui(void)
 	LARGE_INTEGER next_render = last_time;
 
 	/* Draw one initial frame as soon as the window is visible. */
-	Renderer_DrawFrame(gui.renderer, track, world,
-		(float)World_GetTimerTick(world) / 1000.0f);
+	Renderer_DrawFrame(gui.renderer, session.track, session.world,
+		(float)World_GetTimerTick(session.world) / 1000.0f);
 	{
 		HDC dc = GetDC(window);
 		Renderer_Present(gui.renderer, dc);
@@ -410,6 +556,49 @@ static int run_gui(void)
 		if (gui.quit)
 			break;
 
+		if (gui.request_open) {
+			gui.request_open = 0;
+			char path[1024];
+			memset(path, 0, sizeof(path));
+			OPENFILENAMEA dialog;
+			memset(&dialog, 0, sizeof(dialog));
+			dialog.lStructSize = sizeof(dialog);
+			dialog.hwndOwner = window;
+			dialog.lpstrFilter =
+				"TrackMania maps (*.Gbx;*.gbx)\0*.Gbx;*.gbx\0"
+				"All files (*.*)\0*.*\0";
+			dialog.lpstrFile = path;
+			dialog.nMaxFile = (DWORD)sizeof(path);
+			dialog.lpstrTitle = "Open TrackMania map";
+			dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST |
+				OFN_NOCHANGEDIR;
+			if (GetOpenFileNameA(&dialog)) {
+				snprintf(gui.pending_map_path,
+					sizeof(gui.pending_map_path), "%s", path);
+				gui.load_requested = 1;
+			}
+		}
+		if (gui.load_requested) {
+			gui.load_requested = 0;
+			char load_error[256] = { 0 };
+			if (session_load_map(&session, gui.pending_map_path,
+					load_error, sizeof(load_error))) {
+				Renderer_SetSyntheticScene(gui.renderer,
+					session.synthetic_scene);
+				Renderer_ResetCamera(gui.renderer);
+				set_window_title(window, &session);
+				gui.reset_held = 0;
+				accumulator = 0.0;
+				LARGE_INTEGER reload_now;
+				QueryPerformanceCounter(&reload_now);
+				next_render = reload_now;
+			} else {
+				MessageBoxA(window, load_error,
+					"TMNF-C Synthetic Drive",
+					MB_ICONERROR | MB_OK);
+			}
+		}
+
 		LARGE_INTEGER now;
 		QueryPerformanceCounter(&now);
 		double elapsed =
@@ -427,7 +616,7 @@ static int run_gui(void)
 			if (!key_down(&gui, 'R')) {
 				gui.reset_held = 0;
 			} else if (!gui.reset_held) {
-				World_Respawn(world, &spawn);
+				World_Respawn(session.world, &session.spawn);
 				Renderer_ResetCamera(gui.renderer);
 				gui.reset_held = 1;
 			}
@@ -438,7 +627,7 @@ static int run_gui(void)
 				key_down(&gui, 'S') || key_down(&gui, VK_DOWN),
 				key_down(&gui, 'A') || key_down(&gui, VK_LEFT),
 				key_down(&gui, 'D') || key_down(&gui, VK_RIGHT));
-			step_simulation(world, &input);
+			step_simulation(session.world, &input);
 			accumulator -= 1.0;
 		}
 		if (gui.quit)
@@ -447,8 +636,8 @@ static int run_gui(void)
 		LARGE_INTEGER render_now;
 		QueryPerformanceCounter(&render_now);
 		if (render_now.QuadPart >= next_render.QuadPart) {
-			Renderer_DrawFrame(gui.renderer, track, world,
-				(float)World_GetTimerTick(world) / 1000.0f);
+			Renderer_DrawFrame(gui.renderer, session.track, session.world,
+				(float)World_GetTimerTick(session.world) / 1000.0f);
 			HDC dc = GetDC(window);
 			Renderer_Present(gui.renderer, dc);
 			ReleaseDC(window, dc);
@@ -486,8 +675,7 @@ static int run_gui(void)
 	gui.renderer = NULL;
 	if (IsWindow(window))
 		DestroyWindow(window);
-	World_Destroy(world);
-	TmnfTrack_Unload(track);
+	session_destroy(&session);
 	return 0;
 }
 
@@ -501,5 +689,7 @@ int main(int argc, char **argv)
 		fprintf(ok ? stdout : stderr, "render-self-test: %s\n", error);
 		return ok ? 0 : 1;
 	}
-	return run_gui();
+	if (argc > 2 && strcmp(argv[1], "--map-test") == 0)
+		return run_map_test(argv[2]);
+	return run_gui(argc > 1 ? argv[1] : NULL);
 }

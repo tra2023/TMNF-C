@@ -9,7 +9,7 @@
 #include "synthetic_assets.h"
 #include "vehicle.h"
 
-#define RENDER_MAX_TRIS 4096
+#define RENDER_MAX_TRIS 32768
 #define RENDER_PI 3.14159265358979323846f
 #define CAMERA_LOW_SPEED 0.75f
 #define CAMERA_FULL_SPEED 2.0f
@@ -60,6 +60,7 @@ struct Renderer {
 	DrawTri draw_tris[RENDER_MAX_TRIS];
 	int draw_count;
 	int geometry_overflow;
+	int synthetic_scene;
 	int camera_initialized;
 	int have_previous_elapsed;
 	Vec3 camera_anchor;
@@ -289,6 +290,9 @@ static uint32_t track_material_color(uint16_t material)
 	case SYNTHETIC_MAT_RAMP: return rgb_color(202, 164, 66);
 	case SYNTHETIC_MAT_START_PAD: return rgb_color(44, 160, 98);
 	case SYNTHETIC_MAT_MARKER: return rgb_color(44, 114, 190);
+	case 5: return rgb_color(76, 138, 78);
+	case 6: return rgb_color(136, 104, 70);
+	case 7: return rgb_color(118, 126, 146);
 	default: return rgb_color(128, 128, 128);
 	}
 }
@@ -368,6 +372,8 @@ static void submit_vertical_panel(
 static void build_track_decorations(
 	Renderer *renderer, const Camera *camera)
 {
+	if (!renderer->synthetic_scene)
+		return;
 	const SyntheticTrackLayout *layout = SyntheticAssets_GetTrackLayout();
 	const float extent = layout->arena_half_extent;
 	const uint32_t grid_color = rgb_color(94, 106, 120);
@@ -1521,6 +1527,12 @@ void Renderer_ResetCamera(Renderer *renderer)
 	renderer->camera_boom_scale = 1.0f;
 }
 
+void Renderer_SetSyntheticScene(Renderer *renderer, int synthetic)
+{
+	if (renderer != NULL)
+		renderer->synthetic_scene = synthetic != 0;
+}
+
 Renderer *Renderer_Create(
 	HWND window, int width, int height, char *error_buffer,
 	size_t error_buffer_size)
@@ -1543,6 +1555,7 @@ Renderer *Renderer_Create(
 	renderer->window = window;
 	renderer->width = width;
 	renderer->height = height;
+	renderer->synthetic_scene = 1;
 	QueryPerformanceFrequency(&renderer->fps_frequency);
 	QueryPerformanceCounter(&renderer->fps_last_time);
 	renderer->memory_dc = CreateCompatibleDC(NULL);

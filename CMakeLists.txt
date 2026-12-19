@@ -65,10 +65,11 @@ if(WIN32)
 
 	add_executable(tmnf_gui
 		"${CMAKE_SOURCE_DIR}/gui/main.c"
+		"${CMAKE_SOURCE_DIR}/gui/gbx_map.c"
 		"${CMAKE_SOURCE_DIR}/gui/render.c"
 		"${CMAKE_SOURCE_DIR}/gui/synthetic_assets.c")
 	target_include_directories(tmnf_gui PRIVATE "${CMAKE_SOURCE_DIR}/gui")
-	target_link_libraries(tmnf_gui PRIVATE tmnf_physics gdi32 user32)
+	target_link_libraries(tmnf_gui PRIVATE tmnf_physics gdi32 user32 comdlg32 shell32)
 endif()
 
 # CUDA backend. The physics .c files are compiled a second time
