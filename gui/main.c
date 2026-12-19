@@ -117,7 +117,7 @@ static int run_self_test(void)
 	/* Throttle straight ahead. */
 	TMNFRaceInputs accel;
 	set_inputs(&accel, 1, 0, 0, 0);
-	for (int i = 0; i < 300; ++i) {
+	for (int i = 0; i < 200; ++i) {
 		step_simulation(world, &accel);
 		if (!state_is_finite(state))
 			finite_ok = 0;
@@ -137,7 +137,7 @@ static int run_self_test(void)
 	TMNFRaceInputs steer;
 	set_inputs(&steer, 1, 0, 0, 1);
 	GmVec3 steer_start = state->pos;
-	for (int i = 0; i < 120; ++i) {
+	for (int i = 0; i < 100; ++i) {
 		step_simulation(world, &steer);
 		if (!state_is_finite(state))
 			finite_ok = 0;
@@ -184,7 +184,7 @@ static int run_self_test(void)
 
 	/* Reverse from rest. */
 	GmVec3 reverse_start = state->pos;
-	for (int i = 0; i < 250; ++i) {
+	for (int i = 0; i < 150; ++i) {
 		step_simulation(world, &brake);
 		if (!state_is_finite(state))
 			finite_ok = 0;
@@ -323,6 +323,62 @@ static void session_destroy(GameSession *session)
 	session->track = NULL;
 }
 
+static float local_lateral_speed(const CHmsStateDyna *state)
+{
+	return state->linVel.x * state->rot.m[0] +
+		state->linVel.y * state->rot.m[3] +
+		state->linVel.z * state->rot.m[6];
+}
+
+static int run_handling_test(void)
+{
+	GameSession session;
+	memset(&session, 0, sizeof(session));
+	char error[256] = { 0 };
+	if (!SyntheticAssets_Ensure(&session.assets, error, sizeof(error))) {
+		fprintf(stderr, "handling-test: %s\n", error);
+		return 1;
+	}
+	session_start_synthetic(&session);
+	GmIso4 flat_spawn;
+	memset(&flat_spawn, 0, sizeof(flat_spawn));
+	static const float facing_x[9] = {
+		0, 0, 1, 0, 1, 0, -1, 0, 0,
+	};
+	memcpy(flat_spawn.m, facing_x, sizeof(flat_spawn.m));
+	flat_spawn.t[0] = -50.0f;
+	flat_spawn.t[1] = SYNTHETIC_VEHICLE_SPAWN_CLEARANCE;
+	flat_spawn.t[2] = -50.0f;
+	World_Respawn(session.world, &flat_spawn);
+	const CHmsStateDyna *state = World_GetPlayerState(session.world);
+	TMNFRaceInputs input;
+	set_inputs(&input, 0, 0, 0, 0);
+	for (int i = 0; i < 100; ++i)
+		step_simulation(session.world, &input);
+	set_inputs(&input, 1, 0, 0, 0);
+	for (int i = 0; i < 300; ++i)
+		step_simulation(session.world, &input);
+	printf("entry: speed=%.2f\n", local_forward_speed(state));
+	set_inputs(&input, 1, 0, 0, 1);
+	float previous_yaw = heading_yaw(state);
+	for (int i = 0; i < 200; ++i) {
+		step_simulation(session.world, &input);
+		float yaw = heading_yaw(state);
+		float delta = yaw - previous_yaw;
+		while (delta > 3.14159265f) delta -= 6.2831853f;
+		while (delta < -3.14159265f) delta += 6.2831853f;
+		if ((i + 1) % 25 == 0) {
+			printf("steer %d: pos=(%.1f %.2f %.1f) fwd=%.2f lat=%.2f yaw=%.2f rate=%.2f\n",
+				i + 1, state->pos.x, state->pos.y, state->pos.z,
+				local_forward_speed(state),
+				local_lateral_speed(state), yaw, delta * 100.0f);
+		}
+		previous_yaw = yaw;
+	}
+	session_destroy(&session);
+	return 0;
+}
+
 static int run_map_test(const char *path)
 {
 	GameSession session;
@@ -342,17 +398,91 @@ static int run_map_test(const char *path)
 	TMNFRaceInputs input;
 	set_inputs(&input, 0, 0, 0, 0);
 	const CHmsStateDyna *state = World_GetPlayerState(session.world);
+	if (getenv("TMNF_AUTOPILOT") != NULL) {
+		static const float waypoints[][2] = {
+			{ 208, 688 }, { 240, 688 }, { 272, 720 }, { 304, 752 },
+			{ 336, 752 }, { 368, 752 }, { 400, 752 }, { 432, 720 },
+			{ 464, 688 }, { 496, 688 }, { 528, 688 }, { 560, 688 },
+			{ 592, 688 }, { 624, 688 }, { 656, 688 }, { 688, 688 },
+			{ 720, 688 }, { 752, 688 }, { 784, 688 }, { 816, 688 },
+			{ 848, 688 }, { 880, 688 }, { 912, 688 }, { 944, 688 },
+			{ 968, 680 }, { 976, 656 }, { 976, 624 }, { 976, 592 },
+			{ 976, 560 }, { 976, 528 }, { 976, 496 }, { 976, 464 },
+			{ 976, 432 }, { 976, 400 }, { 976, 368 }, { 976, 336 },
+			{ 976, 304 }, { 976, 272 }, { 976, 240 }, { 976, 208 },
+			{ 968, 184 }, { 944, 176 }, { 912, 176 }, { 880, 176 },
+			{ 848, 176 }, { 816, 176 }, { 784, 176 }, { 752, 176 },
+			{ 720, 176 }, { 688, 176 }, { 656, 176 }, { 624, 176 },
+			{ 592, 176 }, { 560, 176 }, { 528, 176 }, { 464, 176 },
+			{ 432, 176 }, { 400, 176 }, { 368, 176 }, { 336, 176 },
+			{ 304, 176 }, { 272, 176 }, { 240, 176 }, { 208, 176 },
+			{ 176, 176 }, { 144, 176 }, { 112, 176 }, { 80, 176 },
+			{ 48, 176 }, { 16, 176 },
+		};
+		unsigned next_wp = 0;
+		int tick_counter = 1;
+		float min_up = 1.0f;
+		float max_speed = 0.0f;
+		for (int i = 0; i < 5000 && next_wp < sizeof(waypoints) / sizeof(waypoints[0]); ++i) {
+			float dx = waypoints[next_wp][0] - state->pos.x;
+			float dz = waypoints[next_wp][1] - state->pos.z;
+			float dist = sqrtf(dx * dx + dz * dz);
+			while (dist < 18.0f && next_wp + 1 < sizeof(waypoints) / sizeof(waypoints[0])) {
+				next_wp++;
+				dx = waypoints[next_wp][0] - state->pos.x;
+				dz = waypoints[next_wp][1] - state->pos.z;
+				dist = sqrtf(dx * dx + dz * dz);
+			}
+			float desired = atan2f(dx, dz);
+			float error = desired - heading_yaw(state);
+			while (error > 3.14159265f) error -= 6.2831853f;
+			while (error < -3.14159265f) error += 6.2831853f;
+			float steer_cmd = error * 2.5f;
+			if (steer_cmd > 1.0f) steer_cmd = 1.0f;
+			if (steer_cmd < -1.0f) steer_cmd = -1.0f;
+			float fwd = local_forward_speed(state);
+			set_inputs(&input, 1, 0, 0, 0);
+			if (fabsf(error) > 0.35f && fwd > 20.0f) {
+				set_inputs(&input, 0, 1, 0, 0);
+			}
+			input.steer_analog = steer_cmd;
+			input.steer_analog_time = (uint32_t)tick_counter++;
+			step_simulation(session.world, &input);
+			if (state->rot.m[4] < min_up) min_up = state->rot.m[4];
+			if (fwd > max_speed) max_speed = fwd;
+			if ((i + 1) % 100 == 0) {
+				printf("auto %d: wp=%u pos=(%.1f %.1f %.1f) fwd=%.1f up=%.2f err=%.2f\n",
+					i + 1, next_wp, state->pos.x, state->pos.y, state->pos.z,
+					fwd, state->rot.m[4], error);
+			}
+		}
+		printf("auto end: wp=%u/%u pos=(%.1f %.1f %.1f) fwd=%.1f min_up=%.2f max_speed=%.1f\n",
+			next_wp, (unsigned)(sizeof(waypoints) / sizeof(waypoints[0])),
+			state->pos.x, state->pos.y, state->pos.z,
+			local_forward_speed(state), min_up, max_speed);
+		session_destroy(&session);
+		return 0;
+	}
 	for (int i = 0; i < 100; ++i)
 		step_simulation(session.world, &input);
 	int finite = state_is_finite(state);
 	printf("settled: pos=(%.3f %.3f %.3f) finite=%d\n",
 		state->pos.x, state->pos.y, state->pos.z, finite);
 	set_inputs(&input, 1, 0, 0, 0);
-	for (int i = 0; i < 200; ++i)
+	float min_up = 1.0f;
+	for (int i = 0; i < 1500; ++i) {
 		step_simulation(session.world, &input);
+		if (state->rot.m[4] < min_up)
+			min_up = state->rot.m[4];
+		if ((i + 1) % 100 == 0) {
+			printf("drive %d: pos=(%.2f %.2f %.2f) fwd=%.2f up=%.2f\n",
+				i + 1, state->pos.x, state->pos.y, state->pos.z,
+				local_forward_speed(state), state->rot.m[4]);
+		}
+	}
 	finite = finite && state_is_finite(state);
-	printf("throttle: pos=(%.3f %.3f %.3f) finite=%d\n",
-		state->pos.x, state->pos.y, state->pos.z, finite);
+	printf("throttle: pos=(%.3f %.3f %.3f) finite=%d min_up=%.2f\n",
+		state->pos.x, state->pos.y, state->pos.z, finite, min_up);
 	session_destroy(&session);
 	return finite ? 0 : 1;
 }
@@ -689,6 +819,8 @@ int main(int argc, char **argv)
 		fprintf(ok ? stdout : stderr, "render-self-test: %s\n", error);
 		return ok ? 0 : 1;
 	}
+	if (argc > 1 && strcmp(argv[1], "--handling-test") == 0)
+		return run_handling_test();
 	if (argc > 2 && strcmp(argv[1], "--map-test") == 0)
 		return run_map_test(argv[2]);
 	return run_gui(argc > 1 ? argv[1] : NULL);

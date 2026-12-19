@@ -17,6 +17,8 @@
  * while remaining completely self-contained.
  */
 #include "gbx_map.h"
+#include "stadium_block_table.h"
+#include "synthetic_assets.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -1149,7 +1151,9 @@ static int block_is_ignored(const char *name)
 		starts_with_ci(name, "StageTechnics"))
 		return 1;
 	if (contains_ci(name, "Screen") || contains_ci(name, "Pillar") ||
-		contains_ci(name, "Fence") || contains_ci(name, "Deco"))
+		contains_ci(name, "Fence") || contains_ci(name, "Deco") ||
+		contains_ci(name, "CheckpointRing") ||
+		contains_ci(name, "StartGate"))
 		return 1;
 	if (contains_ci(name, "Wall") && !contains_ci(name, "Road"))
 		return 1;
@@ -1202,6 +1206,53 @@ static void block_footprint(const char *name, int *sx, int *sz)
 	if (*sz > 8) *sz = 8;
 }
 
+typedef struct {
+	const StadiumBlockUnitsEntry *units;
+	int sx;
+	int sz;
+	int max_y;
+	int has_table;
+} BlockShapeInfo;
+
+static const StadiumBlockUnitsEntry *find_stadium_block_units(const char *name)
+{
+	size_t lo = 0;
+	size_t hi = sizeof(STADIUM_BLOCK_UNITS_TABLE) /
+		sizeof(STADIUM_BLOCK_UNITS_TABLE[0]);
+	while (lo < hi) {
+		size_t mid = lo + (hi - lo) / 2;
+		int cmp = strcmp(name, STADIUM_BLOCK_UNITS_TABLE[mid].name);
+		if (cmp == 0)
+			return &STADIUM_BLOCK_UNITS_TABLE[mid];
+		if (cmp < 0)
+			hi = mid;
+		else
+			lo = mid + 1;
+	}
+	return NULL;
+}
+
+static void block_shape_info(const char *name, BlockShapeInfo *info)
+{
+	memset(info, 0, sizeof(*info));
+	info->units = find_stadium_block_units(name);
+	if (info->units != NULL) {
+		info->sx = (int)info->units->max_x + 1;
+		info->sz = (int)info->units->max_z + 1;
+		info->max_y = (int)info->units->max_y;
+		info->has_table = 1;
+		return;
+	}
+	block_footprint(name, &info->sx, &info->sz);
+	if (contains_ci(name, "Slope2") || contains_ci(name, "RampHigh"))
+		info->max_y = 2;
+	else if (contains_ci(name, "Slope") || contains_ci(name, "Ramp") ||
+		contains_ci(name, "Hill"))
+		info->max_y = 1;
+	else
+		info->max_y = 0;
+}
+
 static uint16_t block_material(const char *name)
 {
 	if (contains_ci(name, "Start"))
@@ -1217,27 +1268,33 @@ static uint16_t block_material(const char *name)
 	return 0;
 }
 
-static float block_rise(const char *name)
+static int block_is_ramp(
+	const char *name, const BlockShapeInfo *shape, float *rise)
 {
-	if (contains_ci(name, "Slope2"))
-		return 16.0f;
-	if (contains_ci(name, "Slope") || contains_ci(name, "Ramp"))
-		return 8.0f;
-	if (contains_ci(name, "Hill"))
-		return 8.0f;
-	if (contains_ci(name, "Bump"))
-		return 2.0f;
-	if (contains_ci(name, "Wave"))
-		return 3.0f;
-	return 0.0f;
-}
-
-static int block_is_ramp(const char *name, float *rise)
-{
-	float r = block_rise(name);
-	if (r <= 0.0f)
+	int bump = contains_ci(name, "Bump");
+	int wave = contains_ci(name, "Wave");
+	int slope = contains_ci(name, "Slope");
+	int ramp = contains_ci(name, "Ramp");
+	int hill = contains_ci(name, "Hill");
+	int transition = contains_ci(name, "To") && shape->max_y > 0;
+	if (bump) {
+		*rise = 2.0f;
+		return 1;
+	}
+	if (wave) {
+		*rise = 3.0f;
+		return 1;
+	}
+	if (!slope && !ramp && !hill && !transition)
 		return 0;
-	*rise = r;
+	float levels = (float)shape->max_y;
+	if (levels < 1.0f)
+		levels = 1.0f;
+	if (contains_ci(name, "Border") && levels > 1.0f)
+		levels -= 1.0f;
+	if (contains_ci(name, "RampLow") && levels > 0.5f)
+		levels = 0.5f;
+	*rise = levels * GBX_BLOCK_HEIGHT;
 	return 1;
 }
 
@@ -1291,7 +1348,10 @@ static int build_map_geometry(
 	char *error, size_t error_size)
 {
 	const GbxBlock *start_block = NULL;
-	int start_sx = 1, start_sz = 1;
+	BlockShapeInfo start_shape;
+	memset(&start_shape, 0, sizeof(start_shape));
+	start_shape.sx = 1;
+	start_shape.sz = 1;
 	int start_score = 0;
 	int have_drivable = 0;
 	int base_level = 0;
@@ -1319,7 +1379,7 @@ static int build_map_geometry(
 		if (score > start_score) {
 			start_score = score;
 			start_block = block;
-			block_footprint(block->name, &start_sx, &start_sz);
+			block_shape_info(block->name, &start_shape);
 		}
 	}
 	if (!have_drivable) {
@@ -1352,15 +1412,15 @@ static int build_map_geometry(
 		const GbxBlock *block = &challenge->blocks[i];
 		if (block_is_ignored(block->name))
 			continue;
-		int sx = 1, sz = 1;
-		block_footprint(block->name, &sx, &sz);
+		BlockShapeInfo shape;
+		block_shape_info(block->name, &shape);
 		BlockXf xf;
-		build_block_xf(block, sx, sz, &xf);
-		float width = (float)sx * GBX_BLOCK_SIZE;
-		float depth = (float)sz * GBX_BLOCK_SIZE;
+		build_block_xf(block, shape.sx, shape.sz, &xf);
+		float width = (float)shape.sx * GBX_BLOCK_SIZE;
+		float depth = (float)shape.sz * GBX_BLOCK_SIZE;
 		uint16_t material = block_material(block->name);
 		float rise = 0.0f;
-		if (block_is_ramp(block->name, &rise)) {
+		if (block_is_ramp(block->name, &shape, &rise)) {
 			float y0 = 0.0f, y1 = rise;
 			if (contains_ci(block->name, "Down")) {
 				y0 = rise;
@@ -1381,9 +1441,9 @@ static int build_map_geometry(
 	memset(spawn, 0, sizeof(*spawn));
 	if (start_block != NULL) {
 		BlockXf xf;
-		build_block_xf(start_block, start_sx, start_sz, &xf);
-		float lx = (float)start_sx * GBX_BLOCK_SIZE * 0.5f;
-		float lz = (float)start_sz * GBX_BLOCK_SIZE * 0.5f;
+		build_block_xf(start_block, start_shape.sx, start_shape.sz, &xf);
+		float lx = (float)start_shape.sx * GBX_BLOCK_SIZE * 0.5f;
+		float lz = (float)start_shape.sz * GBX_BLOCK_SIZE * 0.5f;
 		V3 center = xf_point(xf, lx, 0.0f, lz);
 		static const float rotations[4][9] = {
 			{ 1, 0, 0, 0, 1, 0, 0, 0, 1 },
@@ -1393,14 +1453,14 @@ static int build_map_geometry(
 		};
 		memcpy(spawn->m, rotations[xf.dir & 3], sizeof(spawn->m));
 		spawn->t[0] = center.x;
-		spawn->t[1] = center.y + 0.66f;
+		spawn->t[1] = center.y + SYNTHETIC_VEHICLE_SPAWN_CLEARANCE;
 		spawn->t[2] = center.z;
 	} else {
 		spawn->m[0] = 1.0f;
 		spawn->m[4] = 1.0f;
 		spawn->m[8] = 1.0f;
 		spawn->t[0] = world_w * 0.5f;
-		spawn->t[1] = ground_top + 0.66f;
+		spawn->t[1] = ground_top + SYNTHETIC_VEHICLE_SPAWN_CLEARANCE;
 		spawn->t[2] = world_d * 0.5f;
 	}
 	return 1;

@@ -10,7 +10,7 @@
 #include <windows.h>
 #endif
 
-#define SYNTHETIC_ASSET_VERSION_LINE "tmnf-c-synthetic-assets-v1"
+#define SYNTHETIC_ASSET_VERSION_LINE "tmnf-c-synthetic-assets-v4"
 #define SYNTHETIC_HEADER_SIZE 0x150u
 #define SYNTHETIC_MAX_TRIS 2048
 
@@ -823,28 +823,92 @@ static const uint32_t GEARBOX_OFFSETS[GEARBOX_COUNT] = {
 	0x2c4, 0x2d4, 0x2e0, 0x304,
 };
 
-static const float CURVE_POS_SPEED[5] = { 0.0f, 50.0f, 100.0f, 150.0f, 200.0f };
-static const float CURVE_VAL_ACCEL[5] = { 8000.0f, 6500.0f, 4500.0f, 2200.0f, 0.0f };
-static const float CURVE_VAL_ZERO_3[3] = { 0.0f, 0.0f, 0.0f };
-static const float CURVE_VAL_STEER_SLOW[3] = { 0.0f, 0.0f, 0.0f };
-static const float CURVE_VAL_STEER_TORQUE[5] = {
-	3200.0f, 3000.0f, 2200.0f, 1300.0f, 600.0f
+/* Curve data recovered from the stock TMNF StadiumCar tuning archive.
+ * Snapshot interpolation mode: 0 = linear, 1 = constant. */
+static const float CURVE_ACCEL_POS[9] = {
+	-1000.0f, -102.0f, -80.0f, -35.0f, 0.0f, 101.0f, 201.0f, 401.0f, 801.0f
 };
-static const float CURVE_VAL_SIDE_FRICTION[5] = {
-	3200.0f, 2950.0f, 2450.0f, 1850.0f, 1500.0f
+static const float CURVE_ACCEL_VAL[9] = {
+	1.0f, 2.0f, 6.0f, 12.0f, 16.0f, 11.0f, 7.0f, 5.5f, 1.0f
 };
-static const float CURVE_VAL_SLIPPING[5] = {
-	4500.0f, 3600.0f, 2400.0f, 1200.0f, 0.0f
+static const float CURVE_LAT_SLOW_POS[5] = {
+	0.0f, 50.0f, 100.0f, 200.0f, 400.0f
 };
-static const float CURVE_VAL_ONE_3[3] = { 1.0f, 1.0f, 1.0f };
-static const float CURVE_POS_SPEED_3[3] = { 0.0f, 100.0f, 200.0f };
-static const float CURVE_POS_REVERSE[3] = { -100.0f, -50.0f, 0.0f };
-static const float CURVE_VAL_REAR_ACCEL[3] = { 500.0f, 4000.0f, 5500.0f };
-static const float CURVE_POS_UNIT_3[3] = { 0.0f, 0.5f, 1.0f };
-static const float CURVE_POS_ONE_2[2] = { 0.0f, 1.0f };
-static const float CURVE_VAL_AIR_VERTICAL[2] = { 1.0f, 1.0f };
-static const float CURVE_VAL_STEER_ANGLE[3] = { 30.0f, 20.0f, 12.0f };
-static const float CURVE_VAL_BURNOUT_RADIUS[3] = { 1.0f, 1.0f, 1.0f };
+static const float CURVE_LAT_SLOW_VAL[5] = {
+	0.0f, 12.0f, 24.0f, 48.0f, 70.0f
+};
+static const float CURVE_STEER_SLOW_POS[6] = {
+	-50.0f, 0.0f, 50.0f, 100.0f, 200.0f, 300.0f
+};
+static const float CURVE_STEER_SLOW_VAL[6] = {
+	1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f
+};
+static const float CURVE_STEER_TORQUE_POS[10] = {
+	-100.0f, 0.0f, 50.0f, 100.0f, 150.0f,
+	200.0f, 300.0f, 400.0f, 500.0f, 600.0f
+};
+static const float CURVE_STEER_TORQUE_VAL[10] = {
+	7.0f, 16.0f, 10.4f, 8.5f, 6.8f,
+	5.5f, 4.25f, 4.0f, 3.75f, 3.75f
+};
+static const float CURVE_SIDE_FRICTION_POS[6] = {
+	0.0f, 100.0f, 200.0f, 300.0f, 400.0f, 500.0f
+};
+static const float CURVE_SIDE_FRICTION_VAL[6] = {
+	80.0f, 80.0f, 75.0f, 67.0f, 60.0f, 55.0f
+};
+static const float CURVE_ROLLOVER_LATERAL_POS[1] = { 0.0f };
+static const float CURVE_ROLLOVER_LATERAL_VAL[1] = { 0.0f };
+static const float CURVE_ROLLOVER_ANGLE_POS[4] = {
+	0.0f, 0.4f, 0.8f, 1.0f
+};
+static const float CURVE_ROLLOVER_ANGLE_VAL[4] = {
+	0.0f, 0.4f, 0.8f, 1.0f
+};
+static const float CURVE_M4_RADIUS_POS[2] = { 0.0f, 100.0f };
+static const float CURVE_M4_RADIUS_VAL[2] = { 10.0f, 20.0f };
+static const float CURVE_M4_FRICTION_POS[1] = { 0.0f };
+static const float CURVE_M4_FRICTION_VAL[1] = { 40.0f };
+static const float CURVE_SLIPPING_POS[1] = { 0.0f };
+static const float CURVE_SLIPPING_VAL[1] = { 10.0f };
+static const float CURVE_WATER_FRICTION_POS[3] = { 0.0f, 2.0f, 50.0f };
+static const float CURVE_WATER_FRICTION_VAL[3] = { 0.0f, 0.2f, 1.0f };
+static const float CURVE_DAMPER_MOD_POS[4] = {
+	0.0f, 0.6f, 0.975f, 1.0f
+};
+static const float CURVE_DAMPER_MOD_VAL[4] = {
+	0.1f, 0.3f, 1.0f, 1.0f
+};
+static const float CURVE_REAR_ACCEL_POS[4] = {
+	-150.0f, -100.0f, -50.0f, 0.0f
+};
+static const float CURVE_REAR_ACCEL_VAL[4] = {
+	0.1f, 1.5f, 8.0f, 30.0f
+};
+static const float CURVE_ROLLOVER_RATIO_POS[5] = {
+	0.0f, 1.0f, 10.0f, 20.0f, 30.0f
+};
+static const float CURVE_ROLLOVER_RATIO_VAL[5] = {
+	0.0f, 0.8f, 1.0f, 1.0f, 1.0f
+};
+static const float CURVE_BURNOUT_RADIUS_POS[3] = { 0.0f, 5.0f, 10.0f };
+static const float CURVE_BURNOUT_RADIUS_VAL[3] = { 1.0f, 2.0f, 3.0f };
+static const float CURVE_BURNOUT_LATERAL_POS[3] = { 0.0f, 1.0f, 10.0f };
+static const float CURVE_BURNOUT_LATERAL_VAL[3] = { 0.0f, 30.0f, 30.0f };
+static const float CURVE_DONUT_ROLLOVER_POS[3] = { 0.0f, 10.0f, 20.0f };
+static const float CURVE_DONUT_ROLLOVER_VAL[3] = { 0.0f, 5.0f, 6.0f };
+static const float CURVE_BURNOUT_ROLLOVER_POS[3] = { 0.0f, 10.0f, 50.0f };
+static const float CURVE_BURNOUT_ROLLOVER_VAL[3] = {
+	1.5f, 1.2f, 0.2f
+};
+static const float CURVE_AIR_Z_POS[1] = { 0.0f };
+static const float CURVE_AIR_Z_VAL[1] = { 1.0f };
+static const float CURVE_STEER_ANGLE_POS[2] = { 0.0f, 100.0f };
+static const float CURVE_STEER_ANGLE_VAL[2] = { 30.0f, 10.0f };
+static const float CURVE_SURFACE_FEEDBACK_POS[2] = { 0.0f, 20.0f };
+static const float CURVE_SURFACE_FEEDBACK_VAL[2] = { 0.0f, 1.0f };
+static const float CURVE_ZERO_3[3] = { 0.0f, 0.0f, 0.0f };
+static const float CURVE_PRIMARY_POS[3] = { 0.0f, 100.0f, 200.0f };
 
 typedef struct {
 	uint32_t owner_kind;
@@ -910,17 +974,113 @@ static void setup_state(
 	put_f32(state + 0x9c, inv_iz);
 }
 
-static void build_wheel_block(
-	uint8_t *wheel, uint32_t index, float x, float z,
-	float radius, float rest_length)
+typedef struct {
+	float translation[3];
+	float radii[3];
+	float rotation[9];
+} CollisionShape;
+
+/* Stock StadiumCar collision shapes (solid collisionShapes[0..7]).
+ * Entries 0..3 are body ellipsoids; 4..7 are the four wheel ellipsoids in
+ * the same order as the wheel blocks (front +x, front -x, rear +x, rear -x). */
+static const CollisionShape STADIUM_BODY_SHAPES[4] = {
+	{
+		{ 0.0f, 0.471253008f, 0.219106004f },
+		{ 0.439117998f, 0.361999989f, 1.901528f },
+		{ 1.0f, 0.0f, 0.0f,
+		  0.0f, 0.998223007f, -0.0595859997f,
+		  0.0f, 0.0595859997f, 0.998223007f },
+	},
+	{
+		{ 0.0f, 0.448781997f, -0.20792f },
+		{ 0.968297005f, 0.362740993f, 1.68227601f },
+		{ 1.0f, 0.0f, 0.0f,
+		  0.0f, 0.998953998f, -0.0457159989f,
+		  0.0f, 0.0457159989f, 0.998953998f },
+	},
+	{
+		{ 0.0f, 0.652812004f, -0.897629976f },
+		{ 1.02092195f, 0.515218019f, 1.03800702f },
+		{ 1.0f, 0.0f, 0.0f,
+		  0.0f, 0.998899996f, -0.0468880013f,
+		  0.0f, 0.0468880013f, 0.998899996f },
+	},
+	{
+		{ -0.015532f, 0.363252014f, 1.75356996f },
+		{ 0.384840995f, 0.905323029f, 0.283418f },
+		{ 0.0f, -1.0f, 0.0f,
+		  0.0f, 0.0f, -1.0f,
+		  1.0f, 0.0f, 0.0f },
+	},
+};
+
+static const CollisionShape STADIUM_WHEEL_SHAPES[4] = {
+	{
+		{ 0.863012016f, 0.352499992f, 1.78208899f },
+		{ 0.181999996f, 0.363999993f, 0.363999993f },
+		{ 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f },
+	},
+	{
+		{ -0.862990022f, 0.352499992f, 1.78208899f },
+		{ 0.181999996f, 0.363999993f, 0.363999993f },
+		{ 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f },
+	},
+	{
+		{ 0.885002017f, 0.352503985f, -1.20550203f },
+		{ 0.181999996f, 0.363999993f, 0.363999993f },
+		{ 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f },
+	},
+	{
+		{ -0.884999990f, 0.352503985f, -1.20550203f },
+		{ 0.181999996f, 0.363999993f, 0.363999993f },
+		{ 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f },
+	},
+};
+
+#define STADIUM_WHEEL_RADIUS 0.363999993f
+#define STADIUM_REST_ABSORB 0.2f
+#define STADIUM_WHEEL_SOURCE_Y 0.3525f
+#define STADIUM_WHEELBASE 2.98759102f
+#define STADIUM_COM_X 0.00000101327896f
+#define STADIUM_COM_Y 0.438501984f
+#define STADIUM_COM_Z 0.288293481f
+
+static void put_rotated_iso(
+	uint8_t *p, const float m[9], float x, float y, float z)
 {
+	memset(p, 0, 48);
+	for (uint32_t i = 0; i < 9; ++i)
+		put_f32(p + i * 4, m[i]);
+	put_f32(p + 36, x);
+	put_f32(p + 40, y);
+	put_f32(p + 44, z);
+}
+
+static void shape_aabb_half_extents(
+	const CollisionShape *shape, float out[3])
+{
+	for (uint32_t row = 0; row < 3; ++row) {
+		out[row] =
+			fabsf(shape->rotation[row * 3 + 0]) * shape->radii[0] +
+			fabsf(shape->rotation[row * 3 + 1]) * shape->radii[1] +
+			fabsf(shape->rotation[row * 3 + 2]) * shape->radii[2];
+	}
+}
+
+static void build_wheel_block(uint8_t *wheel, uint32_t index)
+{
+	const CollisionShape *shape = &STADIUM_WHEEL_SHAPES[index];
+	const float x = shape->translation[0];
+	const float y = shape->translation[1];
+	const float z = shape->translation[2];
+
 	memset(wheel, 0, WHEEL_SIZE);
 	put_i32(wheel + 0x000, 1);
 	put_i32(wheel + 0x004, index < 2 ? 1 : 0);
-	put_f32(wheel + 0x008, radius);
-	put_translated_iso(wheel + 0x010, x, 0.0f, z);
-	put_translated_iso(wheel + 0x040, x, -rest_length, z);
-	put_vec3(wheel + 0x0a8, x, 0.0f, z);
+	put_f32(wheel + 0x008, STADIUM_WHEEL_RADIUS);
+	put_translated_iso(wheel + 0x010, x, y, z);
+	put_translated_iso(wheel + 0x040, x, y - STADIUM_REST_ABSORB, z);
+	put_vec3(wheel + 0x0a8, x, y, z);
 	/* real_time at 0x0b4, contact distance at 0x160, history at 0x16c:
 	 * all zero is the rest state before the first respawn reset. */
 }
@@ -929,15 +1089,11 @@ static int build_vehicle_blob(
 	Buffer *out, const uint8_t track_sha256[32])
 {
 	const SyntheticTrackLayout *track_layout = SyntheticAssets_GetTrackLayout();
-	const SyntheticVehicleMetrics *vehicle_metrics =
-		SyntheticAssets_GetVehicleMetrics();
 	const float spawn_y = track_layout->spawn_y;
 	const float spawn_z = track_layout->spawn_z;
-	const float wheel_radius = vehicle_metrics->wheel_radius;
-	const float suspension_rest = vehicle_metrics->suspension_rest;
-	const float inv_ix = 1.0f / 1800.0f;
-	const float inv_iy = 1.0f / 2000.0f;
-	const float inv_iz = 1.0f / 600.0f;
+	const float inv_ix = 0.48f;
+	const float inv_iy = 0.48f;
+	const float inv_iz = 1.2f;
 
 	memset(out, 0, sizeof(*out));
 	if (!buffer_append_zero(out, 320))
@@ -969,12 +1125,12 @@ static int build_vehicle_blob(
 	put_f32(car + 0x244, 1.0e6f);
 	put_f32(car + 0x24c, 1000.0f);
 	put_f32(car + 0x250, 1.0e5f);
-	put_f32(car + 0x2e0, 120.0f);
+	put_f32(car + 0x2e0, 277.777771f);
 	put_i32(car + 0x2e4, 0);
 	put_u32(car + 0x2ec, 4);
 	put_u32(car + 0x2f4, 0x7u);
 	/* engine block at 0x59c */
-	put_f32(car + 0x59c + 0x00, 8000.0f);
+	put_f32(car + 0x59c + 0x00, 11000.0f);
 	put_f32(car + 0x59c + 0x14, 0.0f);
 	put_f32(car + 0x59c + 0x18, 0.0f);
 	put_f32(car + 0x59c + 0x1c, 0.0f);
@@ -985,7 +1141,7 @@ static int build_vehicle_blob(
 	put_f32(car + 0x5a8, 1.0f);
 	put_f32(car + 0x5ac, 1.0f);
 	put_i32(car + 0x5c4, 0);
-	put_f32(car + 0x5cc, 0.5f);
+	put_f32(car + 0x5cc, 10.0f);
 	put_i32(car + 0x5d0, 0);
 	put_i32(car + 0x5d4, 0);
 	put_i32(car + 0x5d8, 0);
@@ -997,8 +1153,8 @@ static int build_vehicle_blob(
 	put_u32(car + 0x650, 0);
 	put_identity_iso(car + 0x6a4);
 	put_vec3(car + 0x6d4, 0.0f, 0.0f, 0.0f);
-	put_u32(car + 0x6f4, 0);
-	put_u32(car + 0x6f8, 0);
+	put_u32(car + 0x6f4, UINT32_MAX);
+	put_u32(car + 0x6f8, UINT32_MAX);
 	put_vec3(car + 0x70c, 0.0f, 0.0f, 0.0f);
 	put_i32(car + 0x73c, 0);
 	put_i32(car + 0x744, 0);
@@ -1006,7 +1162,7 @@ static int build_vehicle_blob(
 	put_i32(car + 0x74c, 0);
 	put_vec3(car + 0x818, 0.0f, 0.0f, 0.0f);
 	put_vec3(car + 0x824, 0.0f, 0.0f, 0.0f);
-	put_f32(car + 0x840, 1.6f);
+	put_f32(car + 0x840, STADIUM_WHEELBASE);
 
 	/* vehicle struct */
 	uint32_t vehicle_struct_off = (uint32_t)out->size;
@@ -1033,98 +1189,104 @@ static int build_vehicle_blob(
 	for (uint32_t i = 0; i < CURVE_COUNT_ACTIVE; ++i)
 		put_u32(tuning + ACTIVE_CURVE_OFFSETS[i], 0x22220000u + i);
 
-	/* Model6 scalars. */
+	/* Stock TMNF StadiumCar tuning scalars. */
 	put_f32(tuning + 0x028, 1.0e9f);
-	put_f32(tuning + 0x02c, 50.0f);
-	put_f32(tuning + 0x030, 12.0f);
-	put_f32(tuning + 0x040, 6000.0f);
-	put_f32(tuning + 0x044, 400.0f);
-	put_f32(tuning + 0x048, 7000.0f);
-	put_f32(tuning + 0x04c, 9000.0f);
-	put_f32(tuning + 0x058, 150.0f);
-	put_f32(tuning + 0x05c, 8.0f);
-	put_f32(tuning + 0x060, 5000.0f);
+	put_f32(tuning + 0x02c, 277.777802f);
+	put_f32(tuning + 0x030, 138.611115f);
+	put_f32(tuning + 0x040, 1.0f);
+	put_f32(tuning + 0x044, 1.75f);
+	put_f32(tuning + 0x048, 60.0f);
+	put_f32(tuning + 0x04c, 30.0f);
+	put_f32(tuning + 0x058, 1.0f);
+	put_f32(tuning + 0x05c, 0.3f);
+	put_f32(tuning + 0x060, 10.0f);
 	put_f32(tuning + 0x064, 0.0f);
-	put_f32(tuning + 0x06c, 5.0f);
-	put_f32(tuning + 0x070, 0.10f);
-	put_f32(tuning + 0x074, 10.0f);
-	put_f32(tuning + 0x07c, 0.0f);
+	put_f32(tuning + 0x06c, 2.0f);
+	put_f32(tuning + 0x070, 0.85f);
+	put_f32(tuning + 0x074, 30.0f);
+	put_f32(tuning + 0x07c, 0.5f);
 	put_i32(tuning + 0x080, 0);
 	put_u32(tuning + 0x084, 0);
-	put_f32(tuning + 0x094, 5.0f);
-	put_f32(tuning + 0x098, 1.0f);
-	put_f32(tuning + 0x09c, 0.8f);
-	put_f32(tuning + 0x0a4, 4000.0f);
-	put_f32(tuning + 0x0b0, 0.85f);
-	put_f32(tuning + 0x0b4, 0.0f);
-	put_f32(tuning + 0x0d4, 0.05f);
-	put_f32(tuning + 0x0d8, 0.50f);
-	put_f32(tuning + 0x0dc, 0.10f);
-	put_f32(tuning + 0x0e0, 0.60f);
-	put_f32(tuning + 0x0e4, 0.0f);
+	put_f32(tuning + 0x094, 20.0f);
+	put_f32(tuning + 0x098, 0.08f);
+	put_f32(tuning + 0x09c, 1.0f);
+	put_f32(tuning + 0x0a4, 40.0f);
+	put_f32(tuning + 0x0b0, 0.35f);
+	put_f32(tuning + 0x0b4, 0.018f);
+	put_f32(tuning + 0x0d4, 0.3f);
+	put_f32(tuning + 0x0d8, 0.7f);
+	put_f32(tuning + 0x0dc, 0.4f);
+	put_f32(tuning + 0x0e0, 0.7f);
+	put_f32(tuning + 0x0e4, 1.0f);
 	put_f32(tuning + 0x0e8, 1.0f);
-	put_f32(tuning + 0x0ec, 1.0f);
-	put_f32(tuning + 0x0f0, 1.0f);
-	put_f32(tuning + 0x0f4, 1.0f);
-	put_u32(tuning + 0x0f8, 100);
+	put_f32(tuning + 0x0ec, 0.55f);
+	put_f32(tuning + 0x0f0, 5.0f);
+	put_f32(tuning + 0x0f4, 20.0f);
+	put_u32(tuning + 0x0f8, 250);
 	put_u32(tuning + 0x0fc, 100);
-	put_f32(tuning + 0x104, 0.0f);
+	put_f32(tuning + 0x104, 10.0f);
 	put_f32(tuning + 0x108, 1.0f);
-	put_f32(tuning + 0x114, 50000.0f);
-	put_f32(tuning + 0x118, 4000.0f);
-	put_f32(tuning + 0x11c, -1.0f);
-	put_f32(tuning + 0x120, -1.0f);
-	put_f32(tuning + 0x124, suspension_rest);
-	put_f32(tuning + 0x128, 1.0f);
-	put_f32(tuning + 0x14c, 8.0f);
-	put_f32(tuning + 0x150, 1.0e6f);
-	put_f32(tuning + 0x154, 0.0f);
-	put_f32(tuning + 0x158, 0.0f);
-	put_f32(tuning + 0x15c, 0.0f);
-	put_f32(tuning + 0x160, 1.0f);
-	put_f32(tuning + 0x164, 1.0f);
-	put_f32(tuning + 0x170, 0.2f);
+	put_f32(tuning + 0x114, 40.0f);
+	put_f32(tuning + 0x118, 1.0f);
+	put_f32(tuning + 0x11c, 0.0f);
+	put_f32(tuning + 0x120, 0.7f);
+	put_f32(tuning + 0x124, 0.2f);
+	put_f32(tuning + 0x128, 0.2f);
+	put_f32(tuning + 0x14c, 100.0f);
+	put_f32(tuning + 0x150, 10000.0f);
+	put_f32(tuning + 0x154, 0.03f);
+	put_f32(tuning + 0x158, 0.4f);
+	put_f32(tuning + 0x15c, 0.2f);
+	put_f32(tuning + 0x160, 3.0f);
+	put_f32(tuning + 0x164, 2.5f);
+	put_f32(tuning + 0x170, 0.3f);
 	put_f32(tuning + 0x174, 0.2f);
-	put_f32(tuning + 0x178, 0.0f);
-	put_f32(tuning + 0x17c, 0.0f);
-	put_f32(tuning + 0x184, 0.0f);
-	put_f32(tuning + 0x18c, 0.0f);
-	put_f32(tuning + 0x194, 20.0f);
+	put_f32(tuning + 0x178, 0.2f);
+	put_f32(tuning + 0x17c, 0.2f);
+	put_f32(tuning + 0x184, 0.2f);
+	put_f32(tuning + 0x18c, 0.2f);
+	put_f32(tuning + 0x194, 5.0f);
 	put_f32(tuning + 0x1a8, 0.0f);
 	put_f32(tuning + 0x1ac, 0.0f);
 	put_f32(tuning + 0x1c0, 1.0f);
 	put_f32(tuning + 0x1e4, 1.0f);
-	put_u32(tuning + 0x1e8, 0);
+	put_u32(tuning + 0x1e8, 500);
 	put_f32(tuning + 0x200, 1.0f);
-	put_f32(tuning + 0x204, 0.0f);
-	put_f32(tuning + 0x208, 0.0f);
-	put_f32(tuning + 0x20c, 0.0f);
-	put_f32(tuning + 0x214, 1.0f);
-	put_f32(tuning + 0x21c, 0.0f);
-	put_f32(tuning + 0x220, 0.0f);
-	put_f32(tuning + 0x228, 1000.0f);
-	put_f32(tuning + 0x22c, 1.0e9f);
-	put_f32(tuning + 0x234, 1.0e9f);
-	put_f32(tuning + 0x238, 0.0f);
-	put_f32(tuning + 0x23c, 0.0f);
+	put_f32(tuning + 0x204, 1.0f);
+	put_f32(tuning + 0x208, 55.555557f);
+	put_f32(tuning + 0x20c, 50.0f);
+	put_f32(tuning + 0x21c, 0.1f);
+	put_f32(tuning + 0x220, 0.2f);
+	put_f32(tuning + 0x228, 5.0f);
+	put_f32(tuning + 0x22c, 200.0f);
+	put_f32(tuning + 0x234, 0.01f);
+	put_f32(tuning + 0x238, 0.05f);
+	put_f32(tuning + 0x23c, 0.05f);
 	put_f32(tuning + 0x240, 0.8f);
 	put_f32(tuning + 0x244, 0.9f);
-	put_f32(tuning + 0x248, 6000.0f);
-	put_f32(tuning + 0x24c, 8000.0f);
-	put_f32(tuning + 0x254, 0.0f);
-	put_f32(tuning + 0x258, 0.0f);
-	for (uint32_t off = 0x264; off <= 0x294; off += 4) {
-		if (off == 0x288)
-			continue; /* donut rollover curve pointer */
-		put_f32(tuning + off, 0.0f);
-	}
-	put_u32(tuning + 0x298, 1);
-	put_f32(tuning + 0x29c, 1.0f);
-	put_f32(tuning + 0x2a0, 1.0f);
-	put_u32(tuning + 0x2a8, 1);
+	put_f32(tuning + 0x248, 100.0f);
+	put_f32(tuning + 0x24c, 50.0f);
+	put_f32(tuning + 0x254, 20.833334f);
+	put_f32(tuning + 0x258, 3.0f);
+	put_f32(tuning + 0x264, 2.0f);
+	put_f32(tuning + 0x268, 6.0f);
+	put_f32(tuning + 0x26c, 2.0f);
+	put_f32(tuning + 0x270, 1.0f);
+	put_f32(tuning + 0x274, 0.5f);
+	put_f32(tuning + 0x278, 1.0f);
+	put_f32(tuning + 0x27c, 0.2f);
+	put_f32(tuning + 0x280, 20.0f);
+	put_f32(tuning + 0x284, 20.833334f);
+	put_f32(tuning + 0x28c, 0.35f);
+	put_f32(tuning + 0x290, 1.7453f);
+	put_f32(tuning + 0x294, 0.785f);
+	put_u32(tuning + 0x298, 500);
+	put_f32(tuning + 0x29c, 0.5f);
+	put_f32(tuning + 0x2a0, 0.01f);
+	put_u32(tuning + 0x2a8, 150);
 	put_f32(tuning + 0x2ac, 1.0f);
 	put_f32(tuning + 0x2b8, 0.0f);
-	put_f32(tuning + 0x2bc, 0.0f);
+	put_f32(tuning + 0x2bc, 150.0f);
 
 	/* Gearbox raw count/data pointer pairs. */
 	for (uint32_t i = 0; i < GEARBOX_COUNT; ++i) {
@@ -1132,12 +1294,12 @@ static int build_vehicle_blob(
 		put_u32(tuning + GEARBOX_OFFSETS[i] + 4, 0x33330000u + i);
 	}
 
-	put_f32(tuning + 0x2ec, 3000.0f);
-	put_f32(tuning + 0x2f0, 5000.0f);
+	put_f32(tuning + 0x2ec, 6000.0f);
+	put_f32(tuning + 0x2f0, 6000.0f);
 	put_f32(tuning + 0x2f4, 3000.0f);
-	put_f32(tuning + 0x31c, 2000.0f);
-	put_f32(tuning + 0x320, 30000.0f);
-	put_f32(tuning + 0x324, 5000.0f);
+	put_f32(tuning + 0x31c, 17000.0f);
+	put_f32(tuning + 0x320, 11500.0f);
+	put_f32(tuning + 0x324, 10000.0f);
 	put_f32(tuning + 0x328, 4000.0f);
 	put_f32(tuning + 0x32c, 0.0f);
 	put_f32(tuning + 0x330, 1000.0f);
@@ -1149,9 +1311,9 @@ static int build_vehicle_blob(
 	put_f32(tuning + 0x348, 1.0f);
 	put_i32(tuning + 0x350, 2);
 	put_i32(tuning + 0x354, 5);
-	put_u32(tuning + 0x364, 0);
-	put_f32(tuning + 0x368, 0.0f);
-	put_f32(tuning + 0x384, 0.0f);
+	put_u32(tuning + 0x364, 30000);
+	put_f32(tuning + 0x368, 3.14159274f);
+	put_f32(tuning + 0x384, -0.3f);
 	put_f32(tuning + 0x398, 1.0e9f);
 	put_f32(tuning + 0x39c, 1.0e9f);
 	put_f32(tuning + 0x3a0, 1.0e9f);
@@ -1162,9 +1324,7 @@ static int build_vehicle_blob(
 		return 0;
 	uint8_t *wheels = out->data + wheels_off;
 	for (uint32_t i = 0; i < 4; ++i) {
-		build_wheel_block(wheels + (size_t)i * WHEEL_SIZE, i,
-			vehicle_metrics->wheel_x[i], vehicle_metrics->wheel_z[i],
-			wheel_radius, suspension_rest);
+		build_wheel_block(wheels + (size_t)i * WHEEL_SIZE, i);
 	}
 
 	/* dyna */
@@ -1184,7 +1344,7 @@ static int build_vehicle_blob(
 	if (!buffer_append_zero(out, PARAMS_SIZE))
 		return 0;
 	uint8_t *params = out->data + params_off;
-	put_f32(params + 0x00, 1000.0f);
+	put_f32(params + 0x00, 1.0f);
 	put_f32(params + 0x04, inv_ix);
 	put_f32(params + 0x08, 0.0f);
 	put_f32(params + 0x0c, 0.0f);
@@ -1195,10 +1355,10 @@ static int build_vehicle_blob(
 	put_f32(params + 0x20, 0.0f);
 	put_f32(params + 0x24, inv_iz);
 	put_f32(params + 0x28, 0.0f);
-	put_f32(params + 0x2c, 100.0f);
-	put_f32(params + 0x30, 0.5f);
-	put_f32(params + 0x34, 1.0f);
-	put_vec3(params + 0x38, 0.0f, 0.0f, 0.0f);
+	put_f32(params + 0x2c, 0.0f);
+	put_f32(params + 0x30, 0.3f);
+	put_f32(params + 0x34, 3.0f);
+	put_vec3(params + 0x38, STADIUM_COM_X, STADIUM_COM_Y, STADIUM_COM_Z);
 
 	/* state */
 	uint32_t state_off = (uint32_t)out->size;
@@ -1246,7 +1406,8 @@ static int build_vehicle_blob(
 	uint32_t body_reference_off = (uint32_t)out->size;
 	if (!buffer_append_zero(out, 12))
 		return 0;
-	put_vec3(out->data + body_reference_off, 0.0f, 0.0f, 0.0f);
+	put_vec3(out->data + body_reference_off,
+		STADIUM_COM_X, STADIUM_COM_Y, STADIUM_COM_Z);
 
 	/* collision root and eight children */
 	uint32_t collision_root_off = (uint32_t)out->size;
@@ -1273,18 +1434,16 @@ static int build_vehicle_blob(
 		put_u16(root + 32, 0);
 		root[34] = 0;
 		root[35] = 0;
-		/* box */
-		put_vec3(root + 36, 0.0f, 0.0f, 0.0f);
-		put_vec3(root + 48,
-			vehicle_metrics->collision_root_half_x,
-			vehicle_metrics->collision_root_half_y,
-			vehicle_metrics->collision_root_half_z);
+		put_vec3(root + 36, 0.0f, 0.5f, 0.1f);
+		put_vec3(root + 48, 1.1f, 1.0f, 2.2f);
 		put_identity_iso(root + 60);
 	}
 
 	for (uint32_t i = 0; i < 8; ++i) {
 		uint8_t *child = out->data + collision_children_off + i * 132;
 		int is_wheel = i < 4;
+		const CollisionShape *shape = is_wheel ?
+			&STADIUM_WHEEL_SHAPES[i] : &STADIUM_BODY_SHAPES[i - 4];
 		put_u32(child + 0, 9100 + i);
 		put_u32(child + 4, 0x84u);
 		put_u32(child + 8, 9200 + i);
@@ -1294,34 +1453,21 @@ static int build_vehicle_blob(
 		put_u32(child + 24, i); /* running collision material index */
 		put_u32(child + 28, 1);
 		put_u16(child + 32, 0);
-		child[34] = is_wheel ? 0u : 1u; /* sphere / ellipsoid */
+		child[34] = 1u; /* GM_SURF_ELLIPSOID */
 		child[35] = 0;
-		float cx, cy, cz;
-		float rx, ry, rz;
-		if (is_wheel) {
-			cx = vehicle_metrics->wheel_x[i];
-			cy = -suspension_rest;
-			cz = vehicle_metrics->wheel_z[i];
-			rx = ry = rz = wheel_radius;
-		} else {
-			uint32_t body = i - 4;
-			cx = vehicle_metrics->body_center_x[body];
-			cy = vehicle_metrics->body_center_y;
-			cz = vehicle_metrics->body_center_z[body];
-			rx = vehicle_metrics->body_radius_x;
-			ry = vehicle_metrics->body_radius_y;
-			rz = vehicle_metrics->body_radius_z;
-		}
+		float cx = shape->translation[0];
+		float cy = shape->translation[1];
+		float cz = shape->translation[2];
+		if (is_wheel)
+			cy -= STADIUM_REST_ABSORB;
+		float aabb[3];
+		shape_aabb_half_extents(shape, aabb);
 		put_vec3(child + 36, cx, cy, cz);
-		put_vec3(child + 48, rx, ry, rz);
-		put_translated_iso(child + 60, cx, cy, cz);
-		if (is_wheel) {
-			put_f32(child + 108, wheel_radius);
-		} else {
-			put_f32(child + 108, rx);
-			put_f32(child + 112, ry);
-			put_f32(child + 116, rz);
-		}
+		put_vec3(child + 48, aabb[0], aabb[1], aabb[2]);
+		put_rotated_iso(child + 60, shape->rotation, cx, cy, cz);
+		put_f32(child + 108, shape->radii[0]);
+		put_f32(child + 112, shape->radii[1]);
+		put_f32(child + 116, shape->radii[2]);
 		out->data[collision_materials_off + i] = is_wheel ? 9u : 0u;
 	}
 
@@ -1347,32 +1493,53 @@ static int build_vehicle_blob(
 } while (0)
 
 	/* Primary curves. */
-	ADD_CURVE(0, 0, PRIMARY_CURVE_OFFSETS[0], CURVE_POS_SPEED_3,
-		CURVE_VAL_ZERO_3, 3, 0);
-	ADD_CURVE(0, 0, PRIMARY_CURVE_OFFSETS[1], CURVE_POS_SPEED_3,
-		CURVE_VAL_ZERO_3, 3, 0);
+	ADD_CURVE(0, 0, PRIMARY_CURVE_OFFSETS[0], CURVE_PRIMARY_POS,
+		CURVE_ZERO_3, 3, 0);
+	ADD_CURVE(0, 0, PRIMARY_CURVE_OFFSETS[1], CURVE_PRIMARY_POS,
+		CURVE_ZERO_3, 3, 0);
 	/* 21 active curves in world.c order. */
-	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[0], CURVE_POS_SPEED, CURVE_VAL_ACCEL, 5, 0);
-	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[1], CURVE_POS_SPEED_3, CURVE_VAL_ZERO_3, 3, 0);
-	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[2], CURVE_POS_SPEED_3, CURVE_VAL_STEER_SLOW, 3, 0);
-	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[3], CURVE_POS_SPEED, CURVE_VAL_STEER_TORQUE, 5, 0);
-	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[4], CURVE_POS_SPEED, CURVE_VAL_SIDE_FRICTION, 5, 0);
-	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[5], CURVE_POS_SPEED_3, CURVE_VAL_ZERO_3, 3, 0);
-	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[6], CURVE_POS_SPEED_3, CURVE_VAL_ZERO_3, 3, 0);
-	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[7], CURVE_POS_SPEED_3, CURVE_VAL_ONE_3, 3, 0);
-	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[8], CURVE_POS_SPEED_3, CURVE_VAL_ONE_3, 3, 0);
-	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[9], CURVE_POS_SPEED, CURVE_VAL_SLIPPING, 5, 0);
-	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[10], CURVE_POS_SPEED_3, CURVE_VAL_ONE_3, 3, 0);
-	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[11], CURVE_POS_UNIT_3, CURVE_VAL_ONE_3, 3, 0);
-	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[12], CURVE_POS_REVERSE, CURVE_VAL_REAR_ACCEL, 3, 0);
-	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[13], CURVE_POS_SPEED_3, CURVE_VAL_ZERO_3, 3, 0);
-	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[14], CURVE_POS_SPEED_3, CURVE_VAL_BURNOUT_RADIUS, 3, 0);
-	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[15], CURVE_POS_SPEED_3, CURVE_VAL_ZERO_3, 3, 0);
-	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[16], CURVE_POS_SPEED_3, CURVE_VAL_ZERO_3, 3, 0);
-	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[17], CURVE_POS_SPEED_3, CURVE_VAL_ZERO_3, 3, 0);
-	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[18], CURVE_POS_ONE_2, CURVE_VAL_AIR_VERTICAL, 2, 0);
-	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[19], CURVE_POS_SPEED_3, CURVE_VAL_STEER_ANGLE, 3, 0);
-	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[20], CURVE_POS_SPEED_3, CURVE_VAL_ZERO_3, 3, 0);
+	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[0], CURVE_ACCEL_POS,
+		CURVE_ACCEL_VAL, 9, 1);
+	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[1], CURVE_LAT_SLOW_POS,
+		CURVE_LAT_SLOW_VAL, 5, 1);
+	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[2], CURVE_STEER_SLOW_POS,
+		CURVE_STEER_SLOW_VAL, 6, 1);
+	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[3], CURVE_STEER_TORQUE_POS,
+		CURVE_STEER_TORQUE_VAL, 10, 0);
+	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[4], CURVE_SIDE_FRICTION_POS,
+		CURVE_SIDE_FRICTION_VAL, 6, 0);
+	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[5], CURVE_ROLLOVER_LATERAL_POS,
+		CURVE_ROLLOVER_LATERAL_VAL, 1, 0);
+	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[6], CURVE_ROLLOVER_ANGLE_POS,
+		CURVE_ROLLOVER_ANGLE_VAL, 4, 0);
+	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[7], CURVE_M4_RADIUS_POS,
+		CURVE_M4_RADIUS_VAL, 2, 0);
+	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[8], CURVE_M4_FRICTION_POS,
+		CURVE_M4_FRICTION_VAL, 1, 0);
+	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[9], CURVE_SLIPPING_POS,
+		CURVE_SLIPPING_VAL, 1, 0);
+	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[10], CURVE_WATER_FRICTION_POS,
+		CURVE_WATER_FRICTION_VAL, 3, 0);
+	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[11], CURVE_DAMPER_MOD_POS,
+		CURVE_DAMPER_MOD_VAL, 4, 0);
+	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[12], CURVE_REAR_ACCEL_POS,
+		CURVE_REAR_ACCEL_VAL, 4, 0);
+	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[13], CURVE_ROLLOVER_RATIO_POS,
+		CURVE_ROLLOVER_RATIO_VAL, 5, 0);
+	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[14], CURVE_BURNOUT_RADIUS_POS,
+		CURVE_BURNOUT_RADIUS_VAL, 3, 0);
+	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[15], CURVE_BURNOUT_LATERAL_POS,
+		CURVE_BURNOUT_LATERAL_VAL, 3, 0);
+	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[16], CURVE_DONUT_ROLLOVER_POS,
+		CURVE_DONUT_ROLLOVER_VAL, 3, 0);
+	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[17], CURVE_BURNOUT_ROLLOVER_POS,
+		CURVE_BURNOUT_ROLLOVER_VAL, 3, 0);
+	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[18], CURVE_AIR_Z_POS,
+		CURVE_AIR_Z_VAL, 1, 0);
+	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[19], CURVE_STEER_ANGLE_POS,
+		CURVE_STEER_ANGLE_VAL, 2, 0);
+	ADD_CURVE(1, 0, ACTIVE_CURVE_OFFSETS[20], CURVE_SURFACE_FEEDBACK_POS,
+		CURVE_SURFACE_FEEDBACK_VAL, 2, 0);
 #undef ADD_CURVE
 
 	uint32_t curve_data_offset = (uint32_t)out->size;
@@ -1400,13 +1567,13 @@ static int build_vehicle_blob(
 
 	/* Gearbox data and descriptors. */
 	static const float GEAR_RATIOS[GEARBOX_VALUES] = {
-		0.0f, 450.0f, 280.0f, 190.0f, 135.0f, 100.0f
+		400.0f, 370.0f, 220.0f, 160.0f, 110.0f, 85.0f
 	};
 	static const float GEAR_UPSHIFT[GEARBOX_VALUES] = {
-		0.0f, 0.8f, 0.8f, 0.8f, 0.8f, 0.8f
+		0.0f, 0.95f, 0.90f, 0.95f, 0.95f, 1.0f
 	};
 	static const float GEAR_DOWNSHIFT[GEARBOX_VALUES] = {
-		0.0f, 0.0f, 0.35f, 0.35f, 0.35f, 0.35f
+		0.0f, 0.0f, 0.5f, 0.57f, 0.55f, 0.60f
 	};
 	static const float GEAR_AUX[GEARBOX_VALUES] = {
 		0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f
@@ -1526,7 +1693,7 @@ const SyntheticTrackLayout *SyntheticAssets_GetTrackLayout(void)
 		},
 		.marker_half_extent = 1.5f,
 		.marker_height = 3.0f,
-		.spawn_y = 0.66f,
+		.spawn_y = SYNTHETIC_VEHICLE_SPAWN_CLEARANCE,
 		.spawn_z = -55.0f,
 	};
 	return &layout;
@@ -1535,19 +1702,19 @@ const SyntheticTrackLayout *SyntheticAssets_GetTrackLayout(void)
 const SyntheticVehicleMetrics *SyntheticAssets_GetVehicleMetrics(void)
 {
 	static const SyntheticVehicleMetrics metrics = {
-		.wheel_radius = 0.35f,
-		.suspension_rest = 0.30f,
-		.wheel_x = { -0.75f, 0.75f, -0.75f, 0.75f },
-		.wheel_z = { 1.25f, 1.25f, -1.25f, -1.25f },
-		.body_center_x = { -0.52f, 0.52f, -0.52f, 0.52f },
-		.body_center_y = 0.05f,
-		.body_center_z = { 0.85f, 0.85f, -0.85f, -0.85f },
-		.body_radius_x = 0.45f,
-		.body_radius_y = 0.28f,
-		.body_radius_z = 0.70f,
-		.collision_root_half_x = 1.0f,
-		.collision_root_half_y = 0.8f,
-		.collision_root_half_z = 2.0f,
+		.wheel_radius = 0.363999993f,
+		.suspension_rest = 0.2f,
+		.wheel_x = { 0.863012f, -0.862990f, 0.885002f, -0.885000f },
+		.wheel_z = { 1.782089f, 1.782089f, -1.205502f, -1.205502f },
+		.body_center_x = { -0.5f, 0.5f, -0.5f, 0.5f },
+		.body_center_y = 0.6265f,
+		.body_center_z = { 0.1f, 0.1f, 0.1f, 0.1f },
+		.body_radius_x = 1.021f,
+		.body_radius_y = 0.5415f,
+		.body_radius_z = 2.04f,
+		.collision_root_half_x = 1.1f,
+		.collision_root_half_y = 1.0f,
+		.collision_root_half_z = 2.2f,
 	};
 	return &metrics;
 }

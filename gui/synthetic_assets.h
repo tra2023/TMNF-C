@@ -12,6 +12,10 @@ extern "C" {
 
 #define SYNTHETIC_ASSET_PATH_CAPACITY 1024
 
+/* Height of the car origin above the ground at rest: wheel source y minus
+ * rest suspension absorb minus rolling radius, plus a small drop margin. */
+#define SYNTHETIC_VEHICLE_SPAWN_CLEARANCE 0.22f
+
 /* Collision meshes all map to physical material 0 (Concrete); the face
  * material index is kept as a visual palette slot. */
 enum {

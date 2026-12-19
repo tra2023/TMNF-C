@@ -18,7 +18,8 @@ Status: Implemented
 - Locates the Challenge metadata chunk (`0x0304301F` / old id) and reads the map name, size, and block list.
 - Handles the lookback string table, waypoint/nested chunks, and both TMNF/TMUF `.Challenge.Gbx` and TM2020 `.Map.Gbx` block lists.
 - Converts blocks to simple world geometry using the common TrackMania grid: 32 m cells in X/Z and 8 m in Y, with direction-based quarter-turn pivots matching `CGameCtnBlock::GetMobilLoc`.
-- Drivable road/platform/grass/dirt blocks become full-cell solid slabs. Slopes/ramps become wedge ramps (with `Slope2` rising two 8 m levels). Decorative, wall, pillar, fence, and structure blocks are skipped.
+- TMNF Stadium block footprints and vertical unit offsets come from an embedded table (`gui/stadium_block_table.h`). Multi-cell blocks use their real footprint, and slopes/transitions use their vertical unit span to match the next block's height (e.g. `PlatformToRoadMain`, `CircuitSlopeStart/Straight/End`).
+- Drivable road/platform/grass/dirt blocks become full-cell solid slabs. Slopes/ramps become wedge ramps whose rise is derived from their occupied vertical cells (border blocks subtract their extra wall unit). Decorative, wall, pillar, fence, and structure blocks are skipped.
 - A grass ground plane marks the lowest ground-flagged block level. Spawn detection prefers real start blocks (`StartLine`, `StartFinish`, or names ending in `Start`) over slope/loop "start" pieces.
 
 ### Snapshot Integration

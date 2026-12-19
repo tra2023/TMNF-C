@@ -714,7 +714,7 @@ static WheelTransform make_wheel_transform(
 	float damper = isfinite(real_time->damper_absorb) ?
 		real_time->damper_absorb : metrics->suspension_rest;
 	result.center = vec3(wheel->offset_from_vehicle.x,
-		-damper, wheel->offset_from_vehicle.z);
+		wheel->offset_from_vehicle.y - damper, wheel->offset_from_vehicle.z);
 	return result;
 }
 
