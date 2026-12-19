@@ -48,6 +48,29 @@ add_library(tmnf_physics STATIC ${PHYSICS_SOURCES})
 target_include_directories(tmnf_physics PUBLIC "${CMAKE_SOURCE_DIR}/src")
 target_link_libraries(tmnf_physics PUBLIC ${TMNF_MATH_LIB} ${TMNF_THREAD_LIB})
 
+if(WIN32)
+	# The synthetic GUI intentionally generates a zero-filled local game-mask
+	# header. It only satisfies World_Create's asset-availability gate; the
+	# synthetic vehicle materials leave fake-contact lookup disabled.
+	set(TMNF_LOCAL_GAME_MASK_DIR "${CMAKE_BINARY_DIR}/generated")
+	file(MAKE_DIRECTORY "${TMNF_LOCAL_GAME_MASK_DIR}")
+	file(WRITE "${TMNF_LOCAL_GAME_MASK_DIR}/tmnf_local_game_mask.h"
+		"#ifndef TMNF_LOCAL_GAME_MASK_GENERATED_H\n"
+		"#define TMNF_LOCAL_GAME_MASK_GENERATED_H\n"
+		"#include <stdint.h>\n"
+		"static const uint8_t TMNF_FAKE_CONTACT_MASK[128 * 128] = { 0 };\n"
+		"#endif\n")
+	target_compile_definitions(tmnf_physics PUBLIC TMNF_LOCAL_GAME_MASK)
+	target_include_directories(tmnf_physics PUBLIC "${TMNF_LOCAL_GAME_MASK_DIR}")
+
+	add_executable(tmnf_gui
+		"${CMAKE_SOURCE_DIR}/gui/main.c"
+		"${CMAKE_SOURCE_DIR}/gui/render.c"
+		"${CMAKE_SOURCE_DIR}/gui/synthetic_assets.c")
+	target_include_directories(tmnf_gui PRIVATE "${CMAKE_SOURCE_DIR}/gui")
+	target_link_libraries(tmnf_gui PRIVATE tmnf_physics gdi32 user32)
+endif()
+
 # CUDA backend. The physics .c files are compiled a second time
 # as CUDA C++ through the stubs in src/cuda/dev/, so the GPU runs the same
 # source as the CPU library. Numerics: no FMA contraction, IEEE division and
